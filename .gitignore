@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+*.log
+输出区/
+Thumbs.db
+desktop.ini
+.DS_Store
