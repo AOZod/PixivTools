@@ -21,15 +21,19 @@ from gallery_index import GalleryLibrary, Work
 from onebot import EventServer, OneBotClient, OneBotError, media_segment
 
 FLIP_RE = re.compile(r"^(翻|抽)(?:牌|卡|一张)?\s*(?:第)?\s*(\d{1,2})?\s*(?:号|张)?$")
+SLASH_FLIP_RE = re.compile(r"^(?:flip|draw|f)\s*(\d{1,2})?$")
 CQ_RE = re.compile(r"\[CQ:[^\]]+\]")
+AT_RE = re.compile(r"\[CQ:at,qq=([^,\]]+)(?:,[^\]]*)?\]")
 
 HELP_TEXT = (
-    "【每日随机翻牌】\n"
-    "翻 / 翻牌        随机翻一张\n"
-    "翻 3 / 翻牌 3    指定翻 3 号牌\n"
-    "牌面 / 剩余      查看牌面与剩余名额\n"
-    "我的牌 / 重发    重新私信今天的作品\n"
-    "帮助             显示本说明\n"
+    "【Pixiv 群每日翻牌】\n"
+    "使用方式：@机器人 + 指令\n"
+    "/help            显示全部指令\n"
+    "/flip            随机翻一张\n"
+    "/flip 3          指定翻 3 号牌\n"
+    "/board           查看牌面与剩余名额\n"
+    "/mine /resend    重新私信今天翻到的作品\n"
+    "中文别名：翻、翻 3、牌面、我的牌、重发、帮助\n"
     "每人每天限翻 1 张，当天前 %d 位群友可翻；"
     "群内只公布牌号，作品信息与文件通过私信发送。"
 )
@@ -57,17 +61,47 @@ def extract_text(payload: dict) -> str:
     return " ".join(text.split()).strip("。.!！?？ ")
 
 
+def is_mentioned(payload: dict, self_id: int) -> bool:
+    """判断群消息是否直接 @ 了机器人；@全体成员不算。"""
+    target = str(self_id or payload.get("self_id") or "").strip()
+    if not target:
+        return False
+    message = payload.get("message")
+    if isinstance(message, list):
+        for segment in message:
+            if not isinstance(segment, dict) or segment.get("type") != "at":
+                continue
+            data = segment.get("data") or {}
+            if str(data.get("qq") or "").strip() == target:
+                return True
+        return False
+    if isinstance(message, str):
+        return any(qq.strip().strip('"') == target for qq in AT_RE.findall(message))
+    raw = payload.get("raw_message")
+    if isinstance(raw, str):
+        return any(qq.strip().strip('"') == target for qq in AT_RE.findall(raw))
+    return False
+
+
 def parse_command(text: str) -> tuple[str, int | None]:
     plain = " ".join(str(text or "").split()).strip("。.!！?？ ")
     if not plain:
         return "", None
+    if plain[:1] in ("/", "／"):
+        plain = plain[1:].strip()
+        if not plain:
+            return "", None
     lowered = plain.casefold()
-    if lowered in ("帮助", "菜单", "指令", "help", "?"):
+    if lowered in ("帮助", "菜单", "指令", "help", "h", "?"):
         return "help", None
-    if lowered in ("牌面", "剩余", "名额", "牌池", "查看牌面", "今日牌面"):
+    if lowered in ("牌面", "剩余", "名额", "牌池", "查看牌面", "今日牌面", "board", "status"):
         return "board", None
-    if lowered in ("我的牌", "重发", "我的作品", "补发"):
+    if lowered in ("我的牌", "重发", "我的作品", "补发", "mine", "my", "resend", "redeliver"):
         return "resend", None
+    matched = SLASH_FLIP_RE.match(lowered)
+    if matched:
+        slot = int(matched.group(1)) if matched.group(1) else None
+        return "flip", slot
     matched = FLIP_RE.match(plain)
     if matched:
         slot = int(matched.group(2)) if matched.group(2) else None
@@ -176,6 +210,8 @@ class DailyBotService:
             return
         if group_id not in set(self.config.group_ids):
             return
+        if not is_mentioned(payload, self_id):
+            return
         message_id = payload.get("message_id")
         if message_id is not None and not self._first_time(message_id):
             return
@@ -183,6 +219,10 @@ class DailyBotService:
         text = extract_text(payload)
         command, slot = parse_command(text)
         if not command:
+            if text:
+                self._reply(group_id, "未识别指令。发送「@机器人 /help」查看全部可用指令。")
+            else:
+                self._reply(group_id, HELP_TEXT % self.config.slot_count)
             return
         name = clean_name(sender.get("card") or sender.get("nickname") or str(qq))
         if command == "flip":
@@ -237,7 +277,7 @@ class DailyBotService:
         if result.status == STATUS_ALREADY:
             self._reply(
                 group_id,
-                "%s，你今天已经翻过 %d 号牌了，作品已私信。发送「重发」可再次接收。"
+                "%s，你今天已经翻过 %d 号牌了，作品已私信。发送「@机器人 /resend」可再次接收。"
                 % (name, result.slot),
             )
             return
@@ -247,14 +287,14 @@ class DailyBotService:
         if result.status == STATUS_TAKEN:
             self._reply(
                 group_id,
-                "%d 号牌已经被翻走了，当前还剩 %d 个名额，换一张吧。"
+                "%d 号牌已经被翻走了，当前还剩 %d 个名额。发送「@机器人 /board」查看牌面。"
                 % (result.slot, result.remaining),
             )
             return
         if result.status == STATUS_BAD_SLOT:
             self._reply(
                 group_id,
-                "牌面只有 1~%d 号，发送「牌面」可以查看。" % result.total,
+                "牌面只有 1~%d 号，发送「@机器人 /board」可以查看。" % result.total,
             )
             return
         if result.status == STATUS_EMPTY:
@@ -275,7 +315,7 @@ class DailyBotService:
             self.log("向 %s 私信 %d 号牌失败：%s" % (qq, result.slot, detail))
             self._reply(
                 group_id,
-                "%s，作品私信发送失败（%s）。请先添加机器人为好友，再发送「重发」重试。"
+                "%s，作品私信发送失败（%s）。请先添加机器人为好友，再发送「@机器人 /resend」重试。"
                 % (name, detail),
             )
 
@@ -301,14 +341,14 @@ class DailyBotService:
                 lines.append("%d. 已翻（%s）" % (index, clean_name(claim.get("name"))))
             else:
                 lines.append("%d. 待翻" % index)
-        lines.append("发送「翻」随机占一张，发送「翻 3」指定牌号。")
+        lines.append("发送「@机器人 /flip」随机占一张，「@机器人 /flip 3」指定牌号。")
         self._reply(group_id, "\n".join(lines))
 
     def _handle_resend(self, group_id: int, qq: int, name: str) -> None:
         today = today_text()
         slot, work = self.store.claim_of(today, qq)
         if not slot or work is None:
-            self._reply(group_id, "%s，你今天还没有翻牌，发送「翻」即可占一张。" % name)
+            self._reply(group_id, "%s，你今天还没有翻牌，发送「@机器人 /flip」即可占一张。" % name)
             return
         now = time.monotonic()
         last = self._resend_at.get(qq, 0.0)

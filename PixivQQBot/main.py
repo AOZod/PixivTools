@@ -361,7 +361,7 @@ class MainWindow(QMainWindow):
         right_layout.addWidget(self.log_view, 1)
 
         tip = QLabel(
-            "群内发送「翻」「翻 3」「牌面」「重发」「帮助」即可互动；"
+            "群内 @机器人 后发送「/help」查看全部指令，例如「/flip」「/flip 3」「/board」；"
             "群消息只公布牌号，作品信息与文件仅通过私信发送。"
         )
         tip.setObjectName("Muted")

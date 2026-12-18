@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from bot import DailyBotService, extract_text, parse_command
+from bot import DailyBotService, extract_text, is_mentioned, parse_command
 from config import AppConfig, parse_group_ids, parse_tags
 from daily_store import (
     STATUS_ALREADY,
@@ -234,6 +234,14 @@ class CommandTest(unittest.TestCase):
             "我的牌": ("resend", None),
             "重发": ("resend", None),
             "帮助": ("help", None),
+            "/help": ("help", None),
+            "/flip": ("flip", None),
+            "/flip 3": ("flip", 3),
+            "/flip3": ("flip", 3),
+            "/board": ("board", None),
+            "/mine": ("resend", None),
+            "/resend": ("resend", None),
+            "／帮助": ("help", None),
             "翻牌记录": ("", None),
             "今天天气不错": ("", None),
         }
@@ -250,6 +258,21 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(extract_text(payload), "翻 3")
         self.assertEqual(extract_text({"message": "[CQ:at,qq=10000] 牌面"}), "牌面")
         self.assertEqual(extract_text({"message": "翻牌 2"}), "翻牌 2")
+
+    def test_is_mentioned(self):
+        array_payload = {
+            "message": [
+                {"type": "at", "data": {"qq": "10000"}},
+                {"type": "text", "data": {"text": "/help"}},
+            ]
+        }
+        self.assertTrue(is_mentioned(array_payload, 10000))
+        self.assertFalse(is_mentioned(array_payload, 99999))
+        self.assertFalse(
+            is_mentioned({"message": [{"type": "at", "data": {"qq": "all"}}]}, 10000)
+        )
+        self.assertTrue(is_mentioned({"message": "[CQ:at,qq=10000] /help"}, 10000))
+        self.assertFalse(is_mentioned({"message": "/help"}, 10000))
 
 
 class BotFlowTest(unittest.TestCase):
@@ -283,10 +306,22 @@ class BotFlowTest(unittest.TestCase):
         self.fake.close()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def event(self, text: str, qq: int = 1001, group: int = 123456, message_id: int | None = None):
+    def event(
+        self,
+        text: str,
+        qq: int = 1001,
+        group: int = 123456,
+        message_id: int | None = None,
+        mention: bool = True,
+        mention_qq: str = "10000",
+    ):
         if message_id is None:
             self.counter += 1
             message_id = self.counter
+        message = []
+        if mention:
+            message.append({"type": "at", "data": {"qq": mention_qq}})
+        message.append({"type": "text", "data": {"text": text}})
         return {
             "post_type": "message",
             "message_type": "group",
@@ -295,14 +330,11 @@ class BotFlowTest(unittest.TestCase):
             "self_id": 10000,
             "message_id": message_id,
             "sender": {"user_id": qq, "card": "群友%d" % qq, "nickname": "昵称%d" % qq},
-            "message": [
-                {"type": "at", "data": {"qq": "10000"}},
-                {"type": "text", "data": {"text": text}},
-            ],
+            "message": message,
         }
 
     def test_flip_sends_group_notice_and_private_work(self):
-        self.service.handle_event(self.event("翻 3"))
+        self.service.handle_event(self.event("/flip 3"))
         group_calls = self.fake.actions("send_group_msg")
         self.assertEqual(len(group_calls), 1)
         notice = message_text(group_calls[0])
@@ -379,11 +411,45 @@ class BotFlowTest(unittest.TestCase):
         self.assertTrue(any("临时会话" in line for line in self.logs))
 
     def test_help_and_unknown(self):
-        self.service.handle_event(self.event("帮助"))
-        self.assertIn("每日随机翻牌", message_text(self.fake.actions("send_group_msg")[0]))
+        self.service.handle_event(self.event("/help"))
+        help_text = message_text(self.fake.actions("send_group_msg")[0])
+        self.assertIn("Pixiv 群每日翻牌", help_text)
+        self.assertIn("/flip 3", help_text)
+        self.assertIn("/board", help_text)
+
         self.fake.reset()
         self.service.handle_event(self.event("今天天气不错"))
+        self.assertIn("未识别指令", message_text(self.fake.actions("send_group_msg")[0]))
+
+        self.fake.reset()
+        self.service.handle_event(self.event("今天天气不错", mention=False))
         self.assertEqual(self.fake.calls, [])
+
+    def test_requires_at_mention(self):
+        self.service.handle_event(self.event("/flip 3", mention=False))
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(self.store.summary(), (0, 0))
+
+        self.service.handle_event(self.event("/flip 3", mention_qq="all"))
+        self.service.handle_event(self.event("/flip 3", mention_qq="99999"))
+        self.assertEqual(self.fake.calls, [])
+
+        self.service.handle_event(self.event("/flip 3"))
+        self.assertEqual(self.store.summary(), (1, 10))
+        self.assertIn("翻开了 3 号牌", message_text(self.fake.actions("send_group_msg")[0]))
+
+    def test_slash_board_and_mine(self):
+        self.service.handle_event(self.event("/flip 2", qq=1001))
+        self.fake.reset()
+        self.service.handle_event(self.event("/board", qq=1002))
+        board = message_text(self.fake.actions("send_group_msg")[0])
+        self.assertIn("已翻 1/10", board)
+        self.assertIn("2. 已翻", board)
+
+        self.fake.reset()
+        self.service.handle_event(self.event("/mine", qq=1001))
+        self.assertIn("刚刚已经发过一次", message_text(self.fake.actions("send_group_msg")[0]))
+        self.assertEqual(self.fake.actions("send_private_msg"), [])
 
 
 class ClientTest(unittest.TestCase):

@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QAbstractItemView,
@@ -58,7 +58,7 @@ from pixiv_api import ByteCounter, PixivClient, PixivError, PixivRateLimitError
 
 FONT = "Microsoft YaHei UI"
 APP_NAME = "PixivSaver"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / APP_NAME
 CONFIG_FILE = CONFIG_DIR / "config.json"
 TASKS_FILE = CONFIG_DIR / "tasks.json"
@@ -149,8 +149,15 @@ QToolButton#StepButton:hover {
 QToolButton#StepButton:pressed { background: #d7e3ff; border-color: #2f6bff; }
 QPlainTextEdit#Log { background: #fbfcfd; border: 1px solid #edf0f4; font-family: Consolas; font-size: 9pt; }
 QListWidget { background: #ffffff; border: 1px solid #e6eaf0; border-radius: 8px; }
-QListWidget::item { padding: 4px 6px; border-radius: 4px; }
-QListWidget::item:hover { background: #f2f5fa; }
+QListWidget::item { color: #1f2329; padding: 4px 6px; border-radius: 4px; }
+QListWidget::item:hover { background: #f2f5fa; color: #1f2329; }
+QListWidget::item:selected { background: #e8efff; color: #1f2329; }
+QTableWidget, QTreeWidget { color: #1f2329; }
+QTableWidget::item, QTreeWidget::item { color: #1f2329; }
+QHeaderView::section {
+    background: #f7f9fc; color: #4b5563; border: none;
+    border-bottom: 1px solid #e6eaf0; padding: 6px 8px; font-weight: 600;
+}
 QScrollArea { border: none; background: transparent; }
 QScrollArea > QWidget > QWidget { background: transparent; }
 QStackedWidget { background: transparent; }
@@ -2370,6 +2377,20 @@ def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("Pixiv 下载器")
     app.setApplicationVersion(APP_VERSION)
+    app.setStyle("Fusion")
+    palette = QPalette()
+    palette.setColor(QPalette.Window, QColor("#f2f4f7"))
+    palette.setColor(QPalette.WindowText, QColor("#1f2329"))
+    palette.setColor(QPalette.Base, QColor("#ffffff"))
+    palette.setColor(QPalette.AlternateBase, QColor("#fafbfc"))
+    palette.setColor(QPalette.Text, QColor("#1f2329"))
+    palette.setColor(QPalette.Button, QColor("#ffffff"))
+    palette.setColor(QPalette.ButtonText, QColor("#1f2329"))
+    palette.setColor(QPalette.ToolTipBase, QColor("#ffffff"))
+    palette.setColor(QPalette.ToolTipText, QColor("#1f2329"))
+    palette.setColor(QPalette.Highlight, QColor("#2f6bff"))
+    palette.setColor(QPalette.HighlightedText, QColor("#ffffff"))
+    app.setPalette(palette)
     app.setFont(QFont(FONT, 9))
     window = MainWindow()
     window.show()
