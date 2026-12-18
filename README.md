@@ -1,11 +1,12 @@
 # Pixiv Tools
 
-两个 Windows 桌面工具，使用 PySide6 编写：
+三个 Windows 桌面工具，使用 PySide6 编写：
 
 - **PixivGallery**：本地 Pixiv 作品图库，分类浏览、筛选、查看、收藏与每日随机。
 - **PixivSaver**：按作者批量下载作品，支持断点续传、自动重试、失败列表与作者追更。
+- **PixivQQBot**：QQ 群每日随机作品，前 10 位群友翻牌后私信收到作品信息与原图。
 
-当前版本：**PixivGallery 1.0.1** · **PixivSaver 1.0.0**
+当前版本：**PixivGallery 1.0.1** · **PixivSaver 1.0.0** · **PixivQQBot 1.0.0**
 
 ## 功能
 
@@ -28,6 +29,15 @@
 - **追更作者**：任务完成过的作者会自动记录；「一键追更」重新扫描作者全部作品，跳过已下载内容，只补新作品。
 - 支持导入图库导出的作者列表文件。
 
+### PixivQQBot（QQ 群每日翻牌）
+
+- 读取 PixivGallery 的图库索引，每天独立抽取 10 张作品，不影响图库自身的每日随机记录。
+- 群内发送「翻」或「翻 3」占牌，每人每天限 1 张，前 10 位群友各得一张；群内只公布牌号与剩余名额。
+- 翻牌后通过私信发送作品标题、作者、标签、链接与原图/动图视频；好友私信失败时自动尝试群临时会话。
+- 支持「牌面」「我的牌」「重发」「帮助」；抽牌自动排除收藏与近期重复作品。
+- 可设置开机自启、关闭窗口最小化到托盘，图库关闭时也能独立运行。
+- 需要本机运行 NapCat 并开启 HTTP 服务与 HTTP 事件上报，程序内「部署说明」有配置步骤。
+
 ## 环境要求
 
 - Windows 10/11
@@ -49,6 +59,7 @@ pip install pyinstaller
 ```bash
 python PixivGallery/gallery_app.py
 python PixivSaver/main.py
+python PixivQQBot/main.py
 ```
 
 ## 打包
@@ -66,6 +77,7 @@ python PixivSaver/main.py
 
 - 图库配置与索引：`%LOCALAPPDATA%\PixivGallery\`
 - 下载器配置、任务与作者记录：`%LOCALAPPDATA%\PixivSaver\`
+- 群翻牌配置、每日牌库与日志：`%LOCALAPPDATA%\PixivQQBot\`
 - 仓库不包含任何 Cookie。下载器所需的 Cookie 只在设置中填写，并仅保存在本机。
 
 ## 说明

@@ -1,0 +1,182 @@
+"""OneBot 11 HTTP 客户端与事件上报服务器（NapCat 兼容）。"""
+
+from __future__ import annotations
+
+import json
+import threading
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
+
+
+class OneBotError(RuntimeError):
+    def __init__(self, message: str, retcode=None):
+        super().__init__(message)
+        self.retcode = retcode
+
+
+def text_segments(text: str) -> list[dict]:
+    return [{"type": "text", "data": {"text": str(text)}}]
+
+
+def media_segment(path: Path, kind: str) -> dict:
+    return {
+        "type": "video" if kind == "video" else "image",
+        "data": {"file": Path(path).as_uri()},
+    }
+
+
+class OneBotClient:
+    """通过 HTTP 调用 OneBot 11 API。"""
+
+    def __init__(self, base_url: str, token: str = "", timeout: float = 15.0):
+        self.base_url = str(base_url or "").strip().rstrip("/")
+        self.token = str(token or "").strip()
+        self.timeout = timeout
+
+    def call(self, action: str, **params) -> dict:
+        if not self.base_url:
+            raise OneBotError("尚未填写 OneBot HTTP 地址")
+        body = json.dumps(params, ensure_ascii=False).encode("utf-8")
+        request = urllib.request.Request(
+            "%s/%s" % (self.base_url, action),
+            data=body,
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            method="POST",
+        )
+        if self.token:
+            request.add_header("Authorization", "Bearer %s" % self.token)
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            raise OneBotError("OneBot 返回 HTTP %s" % exc.code) from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise OneBotError("无法连接 OneBot：%s" % exc) from exc
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise OneBotError("OneBot 返回内容不是有效 JSON") from exc
+        if not isinstance(payload, dict):
+            raise OneBotError("OneBot 返回格式不正确")
+        retcode = payload.get("retcode")
+        status = str(payload.get("status") or "")
+        if status not in ("ok", "async") or retcode not in (0, None):
+            message = str(payload.get("wording") or payload.get("message") or "retcode=%s" % retcode)
+            raise OneBotError(message, retcode)
+        return payload.get("data") or {}
+
+    def get_login_info(self) -> dict:
+        return self.call("get_login_info")
+
+    def send_group_text(self, group_id: int, text: str) -> dict:
+        return self.call("send_group_msg", group_id=int(group_id), message=text_segments(text))
+
+    def send_private(
+        self,
+        user_id: int,
+        message: list[dict],
+        group_id: int | None = None,
+    ) -> dict:
+        params = {"user_id": int(user_id), "message": message}
+        if group_id:
+            params["group_id"] = int(group_id)
+        return self.call("send_private_msg", **params)
+
+    def send_private_text(self, user_id: int, text: str, group_id: int | None = None) -> dict:
+        return self.send_private(user_id, text_segments(text), group_id)
+
+
+class EventServer:
+    """接收 NapCat 的 HTTP 事件上报，每个事件在独立线程处理。"""
+
+    def __init__(self, host: str, port: int, on_event, logger=None):
+        self.host = str(host or "127.0.0.1")
+        self.port = int(port)
+        self.on_event = on_event
+        self.logger = logger or (lambda _text: None)
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+
+    @property
+    def running(self) -> bool:
+        return self._server is not None
+
+    def start(self) -> None:
+        if self._server is not None:
+            return
+        self._stop.clear()
+        server = ThreadingHTTPServer((self.host, self.port), _EventHandler)
+        server.daemon_threads = True
+        server.app = self  # type: ignore[attr-defined]
+        self._server = server
+        self._thread = threading.Thread(
+            target=server.serve_forever,
+            kwargs={"poll_interval": 0.2},
+            name="PixivQQBot-EventServer",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        server = self._server
+        self._server = None
+        if server is not None:
+            try:
+                server.shutdown()
+            except Exception:
+                pass
+            try:
+                server.server_close()
+            except Exception:
+                pass
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+        self._stop.set()
+
+    def dispatch(self, payload: dict) -> None:
+        if self._stop.is_set():
+            return
+        threading.Thread(target=self._invoke, args=(payload,), daemon=True).start()
+
+    def _invoke(self, payload: dict) -> None:
+        try:
+            self.on_event(payload)
+        except Exception as exc:  # 单个事件异常不能影响服务
+            self.logger("处理事件失败：%s" % exc)
+
+
+class _EventHandler(BaseHTTPRequestHandler):
+    server_version = "PixivQQBot/1.0"
+
+    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 约定
+        if urlparse(self.path).path != "/event":
+            self.send_error(404)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > 16 * 1024 * 1024:
+            self.send_error(400)
+            return
+        try:
+            body = self.rfile.read(length)
+            payload = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            self.send_error(400)
+            return
+        if not isinstance(payload, dict):
+            self.send_error(400)
+            return
+        self.send_response(204)
+        self.end_headers()
+        app: EventServer = self.server.app  # type: ignore[attr-defined]
+        app.dispatch(payload)
+
+    def log_message(self, format: str, *args) -> None:  # noqa: A002
+        return

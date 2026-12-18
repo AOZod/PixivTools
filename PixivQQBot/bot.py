@@ -1,0 +1,404 @@
+"""群每日翻牌：命令解析、占牌、群内公告与私信发牌。"""
+
+from __future__ import annotations
+
+import re
+import threading
+import time
+
+from config import AppConfig
+from daily_store import (
+    STATUS_ALREADY,
+    STATUS_BAD_SLOT,
+    STATUS_EMPTY,
+    STATUS_FULL,
+    STATUS_OK,
+    STATUS_TAKEN,
+    DailyStore,
+    today_text,
+)
+from gallery_index import GalleryLibrary, Work
+from onebot import EventServer, OneBotClient, OneBotError, media_segment
+
+FLIP_RE = re.compile(r"^(翻|抽)(?:牌|卡|一张)?\s*(?:第)?\s*(\d{1,2})?\s*(?:号|张)?$")
+CQ_RE = re.compile(r"\[CQ:[^\]]+\]")
+
+HELP_TEXT = (
+    "【每日随机翻牌】\n"
+    "翻 / 翻牌        随机翻一张\n"
+    "翻 3 / 翻牌 3    指定翻 3 号牌\n"
+    "牌面 / 剩余      查看牌面与剩余名额\n"
+    "我的牌 / 重发    重新私信今天的作品\n"
+    "帮助             显示本说明\n"
+    "每人每天限翻 1 张，当天前 %d 位群友可翻；"
+    "群内只公布牌号，作品信息与文件通过私信发送。"
+)
+
+
+def clean_name(name: str) -> str:
+    return " ".join(str(name or "").split())[:32] or "群友"
+
+
+def extract_text(payload: dict) -> str:
+    message = payload.get("message")
+    if isinstance(message, str):
+        text = message
+    elif isinstance(message, list):
+        parts: list[str] = []
+        for segment in message:
+            if not isinstance(segment, dict) or segment.get("type") != "text":
+                continue
+            data = segment.get("data") or {}
+            parts.append(str(data.get("text") or ""))
+        text = "".join(parts)
+    else:
+        text = str(payload.get("raw_message") or "")
+    text = CQ_RE.sub("", text)
+    return " ".join(text.split()).strip("。.!！?？ ")
+
+
+def parse_command(text: str) -> tuple[str, int | None]:
+    plain = " ".join(str(text or "").split()).strip("。.!！?？ ")
+    if not plain:
+        return "", None
+    lowered = plain.casefold()
+    if lowered in ("帮助", "菜单", "指令", "help", "?"):
+        return "help", None
+    if lowered in ("牌面", "剩余", "名额", "牌池", "查看牌面", "今日牌面"):
+        return "board", None
+    if lowered in ("我的牌", "重发", "我的作品", "补发"):
+        return "resend", None
+    matched = FLIP_RE.match(plain)
+    if matched:
+        slot = int(matched.group(2)) if matched.group(2) else None
+        return "flip", slot
+    return "", None
+
+
+class DailyBotService:
+    """把 OneBot 事件接到每日牌库；GUI 只负责启动、停止与展示日志。"""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        store: DailyStore | None = None,
+        library: GalleryLibrary | None = None,
+        client: OneBotClient | None = None,
+        logger=None,
+    ):
+        self.config = config
+        self.store = store or DailyStore()
+        self.library = library or GalleryLibrary()
+        self.logger = logger or (lambda _text: None)
+        self.client = client or OneBotClient(config.api_base, config.api_token)
+        self.server: EventServer | None = None
+        self.media_delay = 0.3
+        self.resend_interval = 30.0
+        self._seen: dict[str, float] = {}
+        self._seen_lock = threading.Lock()
+        self._resend_at: dict[int, float] = {}
+
+    # ------------------------------------------------------------ 生命周期
+
+    @property
+    def running(self) -> bool:
+        return bool(self.server and self.server.running)
+
+    def start(self) -> None:
+        if self.running:
+            return
+        self.config.normalize()
+        if not self.config.group_ids:
+            raise ValueError("请先填写至少一个群号")
+        self.client = OneBotClient(self.config.api_base, self.config.api_token)
+        server = EventServer(
+            self.config.listen_host,
+            self.config.listen_port,
+            self.handle_event,
+            self.log,
+        )
+        try:
+            server.start()
+        except OSError as exc:
+            raise OSError(
+                "监听 %s:%s 失败：%s" % (self.config.listen_host, self.config.listen_port, exc)
+            ) from exc
+        self.server = server
+        self.log(
+            "服务已启动：监听 http://%s:%s/event，服务群 %s"
+            % (
+                self.config.listen_host,
+                self.config.listen_port,
+                "、".join(str(gid) for gid in self.config.group_ids),
+            )
+        )
+        if not self._ensure_cards(today_text()):
+            self.log("今日牌面尚未生成，请检查图库索引是否存在")
+        else:
+            claimed, total = self.store.summary(today_text())
+            self.log("今日牌面已就绪：%d/%d 已翻" % (claimed, total))
+
+    def stop(self) -> None:
+        if self.server is not None:
+            self.server.stop()
+            self.server = None
+            self.log("服务已停止")
+
+    def log(self, text: str) -> None:
+        try:
+            self.logger(str(text))
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------ 事件
+
+    def handle_event(self, payload: dict) -> None:
+        try:
+            self._handle_event(payload)
+        except Exception as exc:  # 单条消息异常不能终止服务
+            self.log("处理消息异常：%s" % exc)
+
+    def _handle_event(self, payload: dict) -> None:
+        if not isinstance(payload, dict) or payload.get("post_type") != "message":
+            return
+        if payload.get("message_type") != "group":
+            return
+        try:
+            group_id = int(payload.get("group_id") or 0)
+            sender = payload.get("sender") or {}
+            qq = int(payload.get("user_id") or sender.get("user_id") or 0)
+            self_id = int(payload.get("self_id") or 0)
+        except (TypeError, ValueError):
+            return
+        if not group_id or not qq:
+            return
+        if self_id and qq == self_id:
+            return
+        if group_id not in set(self.config.group_ids):
+            return
+        message_id = payload.get("message_id")
+        if message_id is not None and not self._first_time(message_id):
+            return
+
+        text = extract_text(payload)
+        command, slot = parse_command(text)
+        if not command:
+            return
+        name = clean_name(sender.get("card") or sender.get("nickname") or str(qq))
+        if command == "flip":
+            self._handle_flip(group_id, qq, name, slot)
+        elif command == "board":
+            self._handle_board(group_id)
+        elif command == "resend":
+            self._handle_resend(group_id, qq, name)
+        elif command == "help":
+            self._reply(group_id, HELP_TEXT % self.config.slot_count)
+
+    def _first_time(self, message_id) -> bool:
+        key = str(message_id)
+        now = time.monotonic()
+        with self._seen_lock:
+            for old_key, stamp in list(self._seen.items()):
+                if now - stamp > 300:
+                    self._seen.pop(old_key, None)
+            if key in self._seen:
+                return False
+            self._seen[key] = now
+        return True
+
+    # ------------------------------------------------------------ 命令
+
+    def _ensure_cards(self, today: str) -> bool:
+        try:
+            works = self.library.load()
+        except (FileNotFoundError, ValueError) as exc:
+            self.log(str(exc))
+            return False
+        try:
+            self.store.ensure_day(
+                works,
+                today,
+                slot_count=self.config.slot_count,
+                cooldown_days=self.config.cooldown_days,
+                exclude_favorites=self.config.exclude_favorites,
+                blocked_tags=self.config.blocked_tags,
+            )
+        except Exception as exc:
+            self.log("抽取今日牌面失败：%s" % exc)
+            return False
+        return True
+
+    def _handle_flip(self, group_id: int, qq: int, name: str, slot: int | None) -> None:
+        today = today_text()
+        if not self._ensure_cards(today):
+            self._reply(group_id, "今天的牌库还没准备好，请稍后再试或联系管理员。")
+            return
+        result = self.store.claim(today, qq, name, slot)
+        if result.status == STATUS_ALREADY:
+            self._reply(
+                group_id,
+                "%s，你今天已经翻过 %d 号牌了，作品已私信。发送「重发」可再次接收。"
+                % (name, result.slot),
+            )
+            return
+        if result.status == STATUS_FULL:
+            self._reply(group_id, "今天的 %d 个名额已经翻完啦，明天再来吧。" % result.total)
+            return
+        if result.status == STATUS_TAKEN:
+            self._reply(
+                group_id,
+                "%d 号牌已经被翻走了，当前还剩 %d 个名额，换一张吧。"
+                % (result.slot, result.remaining),
+            )
+            return
+        if result.status == STATUS_BAD_SLOT:
+            self._reply(
+                group_id,
+                "牌面只有 1~%d 号，发送「牌面」可以查看。" % result.total,
+            )
+            return
+        if result.status == STATUS_EMPTY:
+            self._reply(group_id, "今天的牌库还没准备好，请稍后再试或联系管理员。")
+            return
+
+        self._reply(
+            group_id,
+            "%s 翻开了 %d 号牌，还剩 %d 个名额。作品将通过私信发送。"
+            % (name, result.slot, result.remaining),
+        )
+        self._resend_at[qq] = time.monotonic()
+        self.log("%s(%s) 在群 %s 翻开 %d 号牌" % (name, qq, group_id, result.slot))
+        ok, detail = self._send_work(qq, group_id, result.slot, result.work)
+        if ok:
+            self.log("已向 %s 私信 %d 号牌（%s）" % (qq, result.slot, detail))
+        else:
+            self.log("向 %s 私信 %d 号牌失败：%s" % (qq, result.slot, detail))
+            self._reply(
+                group_id,
+                "%s，作品私信发送失败（%s）。请先添加机器人为好友，再发送「重发」重试。"
+                % (name, detail),
+            )
+
+    def _handle_board(self, group_id: int) -> None:
+        today = today_text()
+        if not self._ensure_cards(today):
+            self._reply(group_id, "今天的牌库还没准备好，请稍后再试或联系管理员。")
+            return
+        day = self.store.day(today)
+        cards = day["cards"]
+        claims = day["claims"]
+        total = len(cards)
+        if total == 0:
+            self._reply(group_id, "今天的牌库还没准备好，请稍后再试或联系管理员。")
+            return
+        lines = [
+            "【今日牌面】%s" % today[5:],
+            "已翻 %d/%d，剩余 %d 个名额" % (len(claims), total, max(0, total - len(claims))),
+        ]
+        for index in range(1, total + 1):
+            claim = claims.get(str(index))
+            if isinstance(claim, dict):
+                lines.append("%d. 已翻（%s）" % (index, clean_name(claim.get("name"))))
+            else:
+                lines.append("%d. 待翻" % index)
+        lines.append("发送「翻」随机占一张，发送「翻 3」指定牌号。")
+        self._reply(group_id, "\n".join(lines))
+
+    def _handle_resend(self, group_id: int, qq: int, name: str) -> None:
+        today = today_text()
+        slot, work = self.store.claim_of(today, qq)
+        if not slot or work is None:
+            self._reply(group_id, "%s，你今天还没有翻牌，发送「翻」即可占一张。" % name)
+            return
+        now = time.monotonic()
+        last = self._resend_at.get(qq, 0.0)
+        if now - last < self.resend_interval:
+            self._reply(group_id, "%s，刚刚已经发过一次了，请稍后再试。" % name)
+            return
+        self._resend_at[qq] = now
+        ok, detail = self._send_work(qq, group_id, slot, work)
+        if ok:
+            self._reply(group_id, "%s，已重新私信 %d 号牌，请查看。" % (name, slot))
+            self.log("重发 %s 的 %d 号牌（%s）" % (qq, slot, detail))
+        else:
+            self._reply(group_id, "%s，私信发送失败（%s），请稍后再试。" % (name, detail))
+
+    # ------------------------------------------------------------ 发送
+
+    def _reply(self, group_id: int, text: str) -> None:
+        try:
+            self.client.send_group_text(group_id, text)
+        except OneBotError as exc:
+            self.log("群消息发送失败：%s" % exc)
+
+    def _work_info(self, work: Work, slot: int) -> str:
+        lines = ["【每日随机作品】第 %d 号牌" % slot, ""]
+        if work.title:
+            lines.append("标题：%s" % work.title)
+        if work.author:
+            author = work.author
+            if work.author_id:
+                author += "（%s）" % work.author_link
+            lines.append("作者：%s" % author)
+        if work.date:
+            lines.append("日期：%s" % work.date)
+        if work.tags:
+            lines.append("标签：%s" % " / ".join(work.tags))
+        if work.link:
+            lines.append("作品：%s" % work.link)
+        files = work.existing_media()
+        if files:
+            images = sum(1 for _path, kind in files if kind == "image")
+            parts = ["图片 %d 张" % images] if images else []
+            if any(kind == "video" for _path, kind in files):
+                parts.append("动图视频 1 个")
+            lines.append("文件：%s" % "，".join(parts))
+        limit = self.config.max_media
+        if limit and len(files) > limit:
+            lines.append("说明：共 %d 个文件，本次发送前 %d 个。" % (len(files), limit))
+        lines.extend(["", "作品文件随后发送，请稍候。"])
+        return "\n".join(lines)
+
+    def _send_work(
+        self,
+        qq: int,
+        group_id: int,
+        slot: int,
+        work: Work | None,
+    ) -> tuple[bool, str]:
+        if work is None:
+            return False, "作品数据缺失"
+        files = work.existing_media()
+        if not files:
+            return False, "作品文件不存在，图库盘可能未连接"
+        info = self._work_info(work, slot)
+        route_group: int | None = None
+        try:
+            self.client.send_private_text(qq, info)
+        except OneBotError as exc:
+            if not group_id:
+                return False, self._short_error(exc)
+            try:
+                self.client.send_private_text(qq, info, group_id=group_id)
+                route_group = group_id
+            except OneBotError as temp_exc:
+                return False, self._short_error(temp_exc)
+
+        limit = self.config.max_media
+        targets = files[:limit] if limit else files
+        failures = 0
+        for index, (path, kind) in enumerate(targets):
+            try:
+                self.client.send_private(qq, [media_segment(path, kind)], group_id=route_group)
+            except OneBotError:
+                failures += 1
+            if index < len(targets) - 1 and self.media_delay > 0:
+                time.sleep(self.media_delay)
+        if failures:
+            self.log("有 %d 个作品文件发送失败（QQ %s）" % (failures, qq))
+        return True, ("临时会话" if route_group else "好友私信")
+
+    @staticmethod
+    def _short_error(exc: Exception) -> str:
+        text = " ".join(str(exc).split())
+        return text[:60] or "未知错误"
