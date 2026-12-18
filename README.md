@@ -5,7 +5,7 @@
 - **PixivGallery**：本地 Pixiv 作品图库，分类浏览、筛选、查看、收藏与每日随机。
 - **PixivSaver**：按作者批量下载作品，支持断点续传、自动重试、失败列表与作者追更。
 
-当前版本：**PixivGallery 1.0.0** · **PixivSaver 1.0.0**
+当前版本：**PixivGallery 1.0.1** · **PixivSaver 1.0.0**
 
 ## 功能
 

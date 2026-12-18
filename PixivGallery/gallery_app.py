@@ -128,7 +128,7 @@ DAILY_FILE = CONFIG_DIR / "daily_random.json"
 DAILY_CARD_COUNT = 10
 DAILY_PICK_LIMIT = 5
 INFO_CARD_MAX_WORKS = 20
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 _CRASH_LOG_HANDLE = None
 _QT_MESSAGE_HANDLER = None
@@ -205,19 +205,11 @@ def save_daily_state(state: dict) -> None:
         pass
 
 
-def ensure_daily_cards(
+def _daily_candidates(
     works: list[Work],
     state: dict,
-    today: str,
     favorites_index: dict[str, set[str]] | None = None,
-) -> dict:
-    """获取或生成当天的 10 张候选牌；只排除收藏与以前翻开过的作品。"""
-    day = state["days"].get(today)
-    if isinstance(day, dict) and isinstance(day.get("cards"), list) and day["cards"]:
-        if not isinstance(day.get("flipped"), list):
-            day["flipped"] = []
-        return day
-
+) -> list[Work]:
     opened = set(state.get("opened") or {})
     favorites = favorites_index or {}
     seen: set[str] = set()
@@ -230,6 +222,56 @@ def ensure_daily_cards(
         if key in opened or work.favorite or work.rel in favorites:
             continue
         candidates.append(work)
+    return candidates
+
+
+def _fill_daily_cards(
+    cards: list[str],
+    works: list[Work],
+    state: dict,
+    favorites_index: dict[str, set[str]] | None = None,
+) -> list[str]:
+    """把当天不足 10 张的牌补足；已存在的牌和翻开状态保持不变。"""
+    if len(cards) >= DAILY_CARD_COUNT:
+        return cards
+    have = set(cards)
+    candidates = [
+        work
+        for work in _daily_candidates(works, state, favorites_index)
+        if daily_key(work) not in have
+    ]
+    random.shuffle(candidates)
+    checked = 0
+    for work in candidates:
+        if len(cards) >= DAILY_CARD_COUNT or checked >= 300:
+            break
+        checked += 1
+        if not work.folder.exists():
+            continue
+        cards.append(daily_key(work))
+    return cards
+
+
+def ensure_daily_cards(
+    works: list[Work],
+    state: dict,
+    today: str,
+    favorites_index: dict[str, set[str]] | None = None,
+) -> dict:
+    """获取或生成当天的 10 张候选牌；数量不足时自动补足。"""
+    day = state["days"].get(today)
+    if isinstance(day, dict) and isinstance(day.get("cards"), list):
+        if not isinstance(day.get("flipped"), list):
+            day["flipped"] = []
+        cards = [
+            key for key in day["cards"] if isinstance(key, str) and key
+        ]
+        cards = _fill_daily_cards(cards, works, state, favorites_index)
+        day["cards"] = cards
+        if cards:
+            return day
+
+    candidates = _daily_candidates(works, state, favorites_index)
     random.shuffle(candidates)
     cards = [daily_key(work) for work in candidates[:DAILY_CARD_COUNT]]
     if not cards:
@@ -1536,12 +1578,34 @@ class DailyRandomDialog(QDialog):
             self.pending.discard(key)
             self.selected_keys.discard(key)
             self._face_cache.pop(key, None)
+            self.state["opened"].setdefault(key, self.today)
+        self._refill_cards()
         self.day["cards"] = list(self.card_keys)
         self.day["flipped"] = list(self.flipped)
         self.state["days"][self.today] = self.day
         save_daily_state(self.state)
         self.max_picks = min(DAILY_PICK_LIMIT, len(self.card_keys))
         self._render_cards()
+
+    def _refill_cards(self) -> None:
+        """删除作品导致牌变少时，用其他作品补足到 10 张。"""
+        missing = DAILY_CARD_COUNT - len(self.card_keys)
+        if missing <= 0:
+            return
+        favorite_index = self.window.favorites_index or {}
+        opened = set(self.state.get("opened") or {})
+        have = set(self.card_keys)
+        candidates: list[str] = []
+        for key, work in self.works_by_key.items():
+            if key in have or key in opened:
+                continue
+            if not work.media or work.favorite or work.rel in favorite_index:
+                continue
+            if not work.folder.exists():
+                continue
+            candidates.append(key)
+        random.shuffle(candidates)
+        self.card_keys.extend(candidates[:missing])
 
     def _on_card_double(self, card: DailyCard) -> None:
         if not card.face_up or card.work is None:
