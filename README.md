@@ -51,7 +51,7 @@ python PixivSaver/main.py
 ## 打包
 
 各目录下的 `build.ps1` 会用 PyInstaller 打包单文件 exe，`一键打包.bat` 是快捷入口。
-打包结果输出到仓库根目录的 `输出区/`（已被 `.gitignore` 忽略）。
+新版本输出到仓库根目录的 `输出区/`，旧版本自动归档到 `完成区/旧版本/<项目名>/`（两者都已被 `.gitignore` 忽略）。
 
 ## 使用流程
 

@@ -3,9 +3,10 @@ $ErrorActionPreference = "Stop"
 
 $AppName = "PixivGallery"
 $Workspace = $PSScriptRoot
-$OutputRoot = Join-Path (Split-Path $PSScriptRoot -Parent) "输出区"
+$RepoRoot = Split-Path $PSScriptRoot -Parent
+$OutputRoot = Join-Path $RepoRoot "输出区"
 $CurrentDir = Join-Path $OutputRoot $AppName
-$OldDir = Join-Path $OutputRoot "旧版本"
+$OldDir = Join-Path (Join-Path $RepoRoot "完成区\旧版本") $AppName
 $ExeName = "$AppName.exe"
 $Entry = "gallery_app.py"
 
