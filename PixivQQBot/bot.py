@@ -22,6 +22,7 @@ from onebot import EventServer, OneBotClient, OneBotError, media_segment
 
 FLIP_RE = re.compile(r"^(翻|抽)(?:牌|卡|一张)?\s*(?:第)?\s*(\d{1,2})?\s*(?:号|张)?$")
 SLASH_FLIP_RE = re.compile(r"^(?:flip|draw|f)\s*(\d{1,2})?$")
+MODE_RE = re.compile(r"(群发|私信)\s*$")
 CQ_RE = re.compile(r"\[CQ:[^\]]+\]")
 AT_RE = re.compile(r"\[CQ:at,qq=([^,\]]+)(?:,[^\]]*)?\]")
 
@@ -29,13 +30,14 @@ HELP_TEXT = (
     "【Pixiv 群每日翻牌】\n"
     "使用方式：@机器人 + 指令\n"
     "/help            显示全部指令\n"
-    "/flip            随机翻一张\n"
+    "/flip            随机翻一张，默认私信\n"
     "/flip 3          指定翻 3 号牌\n"
+    "/flip 群发       随机翻一张，并把聊天记录发到群里\n"
+    "/flip 3 群发     指定牌号并发到群里\n"
     "/board           查看牌面与剩余名额\n"
-    "/mine /resend    重新私信今天翻到的作品\n"
-    "中文别名：翻、翻 3、牌面、我的牌、重发、帮助\n"
-    "每人每天限翻 1 张，当天前 %d 位群友可翻；"
-    "群内只公布牌号，作品信息与文件通过私信发送。"
+    "/mine /resend    重新发送今天翻到的作品\n"
+    "指令末尾加「群发」发到群里，加「私信」改为私信（默认）。\n"
+    "每人每天限翻 1 张，当天前 %d 位群友可翻；作品以合并聊天记录发送。"
 )
 
 
@@ -83,6 +85,17 @@ def is_mentioned(payload: dict, self_id: int) -> bool:
     return False
 
 
+def split_mode(text: str) -> tuple[str, str | None]:
+    """取出指令末尾的「群发/私信」，未指定时返回 None。"""
+    plain = " ".join(str(text or "").split())
+    matched = MODE_RE.search(plain)
+    if not matched:
+        return plain, None
+    mode = "group" if matched.group(1) == "群发" else "private"
+    plain = plain[: matched.start()].rstrip(" ，,;；")
+    return plain, mode
+
+
 def parse_command(text: str) -> tuple[str, int | None]:
     plain = " ".join(str(text or "").split()).strip("。.!！?？ ")
     if not plain:
@@ -126,6 +139,8 @@ class DailyBotService:
         self.logger = logger or (lambda _text: None)
         self.client = client or OneBotClient(config.api_base, config.api_token)
         self.server: EventServer | None = None
+        self.bot_qq = 0
+        self.bot_name = "PixivGallery"
         self.media_delay = 0.3
         self.resend_interval = 30.0
         self._seen: dict[str, float] = {}
@@ -158,6 +173,12 @@ class DailyBotService:
                 "监听 %s:%s 失败：%s" % (self.config.listen_host, self.config.listen_port, exc)
             ) from exc
         self.server = server
+        try:
+            info = self.client.get_login_info()
+            self.bot_qq = int(info.get("user_id") or self.bot_qq)
+            self.bot_name = str(info.get("nickname") or self.bot_name)
+        except (OneBotError, TypeError, ValueError) as exc:
+            self.log("获取机器人登录信息失败：%s" % self._short_error(exc))
         self.log(
             "服务已启动：监听 http://%s:%s/event，服务群 %s"
             % (
@@ -208,6 +229,8 @@ class DailyBotService:
             return
         if self_id and qq == self_id:
             return
+        if self_id and not self.bot_qq:
+            self.bot_qq = self_id
         if group_id not in set(self.config.group_ids):
             return
         if not is_mentioned(payload, self_id):
@@ -216,7 +239,7 @@ class DailyBotService:
         if message_id is not None and not self._first_time(message_id):
             return
 
-        text = extract_text(payload)
+        text, mode = split_mode(extract_text(payload))
         command, slot = parse_command(text)
         if not command:
             if text:
@@ -226,11 +249,11 @@ class DailyBotService:
             return
         name = clean_name(sender.get("card") or sender.get("nickname") or str(qq))
         if command == "flip":
-            self._handle_flip(group_id, qq, name, slot)
+            self._handle_flip(group_id, qq, name, slot, mode or "private")
         elif command == "board":
             self._handle_board(group_id)
         elif command == "resend":
-            self._handle_resend(group_id, qq, name)
+            self._handle_resend(group_id, qq, name, mode)
         elif command == "help":
             self._reply(group_id, HELP_TEXT % self.config.slot_count)
 
@@ -268,18 +291,28 @@ class DailyBotService:
             return False
         return True
 
-    def _handle_flip(self, group_id: int, qq: int, name: str, slot: int | None) -> None:
+    def _handle_flip(
+        self,
+        group_id: int,
+        qq: int,
+        name: str,
+        slot: int | None,
+        mode: str = "private",
+    ) -> None:
         today = today_text()
         if not self._ensure_cards(today):
             self._reply(group_id, "今天的牌库还没准备好，请稍后再试或联系管理员。")
             return
-        result = self.store.claim(today, qq, name, slot)
+        result = self.store.claim(today, qq, name, slot, mode=mode)
         if result.status == STATUS_ALREADY:
-            self._reply(
-                group_id,
-                "%s，你今天已经翻过 %d 号牌了，作品已私信。发送「@机器人 /resend」可再次接收。"
-                % (name, result.slot),
+            where = "群里" if result.mode == "group" else "私信"
+            text = (
+                "%s，你今天已经翻过 %d 号牌了，作品已发到%s。"
+                "发送「@机器人 /mine」可再次接收。" % (name, result.slot, where)
             )
+            if mode == "group" and result.mode != "group":
+                text += "如需发到群里，发送「@机器人 /mine 群发」。"
+            self._reply(group_id, text)
             return
         if result.status == STATUS_FULL:
             self._reply(group_id, "今天的 %d 个名额已经翻完啦，明天再来吧。" % result.total)
@@ -301,23 +334,29 @@ class DailyBotService:
             self._reply(group_id, "今天的牌库还没准备好，请稍后再试或联系管理员。")
             return
 
-        self._reply(
-            group_id,
-            "%s 翻开了 %d 号牌，还剩 %d 个名额。作品将通过私信发送。"
-            % (name, result.slot, result.remaining),
-        )
-        self._resend_at[qq] = time.monotonic()
-        self.log("%s(%s) 在群 %s 翻开 %d 号牌" % (name, qq, group_id, result.slot))
-        ok, detail = self._send_work(qq, group_id, result.slot, result.work)
-        if ok:
-            self.log("已向 %s 私信 %d 号牌（%s）" % (qq, result.slot, detail))
+        if result.mode == "group":
+            notice = "%s 翻开了 %d 号牌，还剩 %d 个名额。作品聊天记录正在发到群里。"
         else:
-            self.log("向 %s 私信 %d 号牌失败：%s" % (qq, result.slot, detail))
-            self._reply(
-                group_id,
-                "%s，作品私信发送失败（%s）。请先添加机器人为好友，再发送「@机器人 /resend」重试。"
-                % (name, detail),
-            )
+            notice = "%s 翻开了 %d 号牌，还剩 %d 个名额。作品正在通过私信发送。"
+        self._reply(group_id, notice % (name, result.slot, result.remaining))
+        self._resend_at[qq] = time.monotonic()
+        self.log(
+            "%s(%s) 在群 %s 翻开 %d 号牌（%s）"
+            % (name, qq, group_id, result.slot, "群发" if result.mode == "group" else "私信")
+        )
+        ok, detail = self._send_work(qq, group_id, result.slot, result.work, result.mode)
+        if ok:
+            self.log("已向 %s 发送 %d 号牌（%s）" % (qq, result.slot, detail))
+        else:
+            self.log("向 %s 发送 %d 号牌失败：%s" % (qq, result.slot, detail))
+            if result.mode == "group":
+                message = "%s，作品发到群里失败（%s）。发送「@机器人 /mine」可重试。" % (name, detail)
+            else:
+                message = (
+                    "%s，作品私信发送失败（%s）。请先添加机器人为好友，"
+                    "或发送「@机器人 /mine 群发」改为群发。" % (name, detail)
+                )
+            self._reply(group_id, message)
 
     def _handle_board(self, group_id: int) -> None:
         today = today_text()
@@ -341,27 +380,38 @@ class DailyBotService:
                 lines.append("%d. 已翻（%s）" % (index, clean_name(claim.get("name"))))
             else:
                 lines.append("%d. 待翻" % index)
-        lines.append("发送「@机器人 /flip」随机占一张，「@机器人 /flip 3」指定牌号。")
+        lines.append(
+            "发送「@机器人 /flip」随机占一张，末尾加「群发」可发到群里；"
+            "「@机器人 /flip 3」指定牌号。"
+        )
         self._reply(group_id, "\n".join(lines))
 
-    def _handle_resend(self, group_id: int, qq: int, name: str) -> None:
+    def _handle_resend(
+        self,
+        group_id: int,
+        qq: int,
+        name: str,
+        mode: str | None = None,
+    ) -> None:
         today = today_text()
         slot, work = self.store.claim_of(today, qq)
         if not slot or work is None:
             self._reply(group_id, "%s，你今天还没有翻牌，发送「@机器人 /flip」即可占一张。" % name)
             return
+        delivery = mode or self.store.claim_mode(today, qq)
         now = time.monotonic()
         last = self._resend_at.get(qq, 0.0)
         if now - last < self.resend_interval:
             self._reply(group_id, "%s，刚刚已经发过一次了，请稍后再试。" % name)
             return
         self._resend_at[qq] = now
-        ok, detail = self._send_work(qq, group_id, slot, work)
+        ok, detail = self._send_work(qq, group_id, slot, work, delivery)
         if ok:
-            self._reply(group_id, "%s，已重新私信 %d 号牌，请查看。" % (name, slot))
+            where = "发到群里" if delivery == "group" else "私信"
+            self._reply(group_id, "%s，已重新%s %d 号牌，请查看。" % (name, where, slot))
             self.log("重发 %s 的 %d 号牌（%s）" % (qq, slot, detail))
         else:
-            self._reply(group_id, "%s，私信发送失败（%s），请稍后再试。" % (name, detail))
+            self._reply(group_id, "%s，发送失败（%s），请稍后再试。" % (name, detail))
 
     # ------------------------------------------------------------ 发送
 
@@ -396,8 +446,25 @@ class DailyBotService:
         limit = self.config.max_media
         if limit and len(files) > limit:
             lines.append("说明：共 %d 个文件，本次发送前 %d 个。" % (len(files), limit))
-        lines.extend(["", "作品文件随后发送，请稍候。"])
+        lines.extend(["", "作品文件在后续聊天记录中，请查看。"])
         return "\n".join(lines)
+
+    def _forward_node(self, content: list[dict]) -> dict:
+        return {
+            "type": "node",
+            "data": {
+                "name": self.bot_name or "PixivGallery",
+                "uin": str(self.bot_qq or ""),
+                "time": int(time.time()),
+                "content": content,
+            },
+        }
+
+    def _forward_nodes(self, work: Work, slot: int, files: list[tuple]) -> list[dict]:
+        nodes = [self._forward_node([{"type": "text", "data": {"text": self._work_info(work, slot)}}])]
+        for path, kind in files:
+            nodes.append(self._forward_node([media_segment(path, kind)]))
+        return nodes
 
     def _send_work(
         self,
@@ -405,38 +472,38 @@ class DailyBotService:
         group_id: int,
         slot: int,
         work: Work | None,
+        mode: str = "private",
     ) -> tuple[bool, str]:
         if work is None:
             return False, "作品数据缺失"
         files = work.existing_media()
         if not files:
             return False, "作品文件不存在，图库盘可能未连接"
-        info = self._work_info(work, slot)
-        route_group: int | None = None
+        limit = self.config.max_media
+        targets = files[:limit] if limit else files
+        nodes = self._forward_nodes(work, slot, targets)
+        summary = "Pixiv 每日随机作品 · 第 %d 号牌" % slot
+
+        if mode == "group":
+            if not group_id:
+                return False, "缺少群号"
+            try:
+                self.client.send_group_forward(group_id, nodes, summary=summary)
+            except OneBotError as exc:
+                return False, self._short_error(exc)
+            return True, "群聊聊天记录"
+
         try:
-            self.client.send_private_text(qq, info)
+            self.client.send_private_forward(qq, nodes, summary=summary)
         except OneBotError as exc:
             if not group_id:
                 return False, self._short_error(exc)
             try:
-                self.client.send_private_text(qq, info, group_id=group_id)
-                route_group = group_id
+                self.client.send_private_forward(qq, nodes, group_id=group_id, summary=summary)
             except OneBotError as temp_exc:
                 return False, self._short_error(temp_exc)
-
-        limit = self.config.max_media
-        targets = files[:limit] if limit else files
-        failures = 0
-        for index, (path, kind) in enumerate(targets):
-            try:
-                self.client.send_private(qq, [media_segment(path, kind)], group_id=route_group)
-            except OneBotError:
-                failures += 1
-            if index < len(targets) - 1 and self.media_delay > 0:
-                time.sleep(self.media_delay)
-        if failures:
-            self.log("有 %d 个作品文件发送失败（QQ %s）" % (failures, qq))
-        return True, ("临时会话" if route_group else "好友私信")
+            return True, "临时会话聊天记录"
+        return True, "私信聊天记录"
 
     @staticmethod
     def _short_error(exc: Exception) -> str:

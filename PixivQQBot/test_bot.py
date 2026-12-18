@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import json
+import http.client
 import shutil
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from bot import DailyBotService, extract_text, is_mentioned, parse_command
+from bot import DailyBotService, extract_text, is_mentioned, parse_command, split_mode
 from config import AppConfig, parse_group_ids, parse_tags
 from daily_store import (
     STATUS_ALREADY,
@@ -22,7 +24,7 @@ from daily_store import (
     today_text,
 )
 from gallery_index import GalleryLibrary, candidates
-from onebot import OneBotClient
+from onebot import EventServer, OneBotClient
 
 
 def build_library(root: Path, total: int = 40, favorites: int = 5, blocked: int = 3) -> Path:
@@ -95,7 +97,11 @@ class FakeOneBot:
                 status, retcode, data = "ok", 0, {"message_id": 1}
                 if action == "get_login_info":
                     data = {"user_id": 10000, "nickname": "测试机器人"}
-                elif action == "send_private_msg" and outer.fail_private and not payload.get("group_id"):
+                elif (
+                    action in ("send_private_msg", "send_private_forward_msg")
+                    and outer.fail_private
+                    and not payload.get("group_id")
+                ):
                     status, retcode, data = "failed", 1200, None
                 body = json.dumps(
                     {"status": status, "retcode": retcode, "data": data}, ensure_ascii=False
@@ -139,6 +145,28 @@ def message_text(call) -> str:
         for segment in message
         if isinstance(segment, dict) and segment.get("type") == "text"
     )
+
+
+def forward_nodes(call) -> list[dict]:
+    return call[1].get("messages") or []
+
+
+def forward_text(nodes: list[dict]) -> str:
+    parts = []
+    for node in nodes:
+        for segment in (node.get("data") or {}).get("content") or []:
+            if segment.get("type") == "text":
+                parts.append(str((segment.get("data") or {}).get("text") or ""))
+    return "".join(parts)
+
+
+def forward_segments(nodes: list[dict], kind: str) -> list[dict]:
+    result = []
+    for node in nodes:
+        for segment in (node.get("data") or {}).get("content") or []:
+            if segment.get("type") == kind:
+                result.append(segment)
+    return result
 
 
 class GalleryStoreTest(unittest.TestCase):
@@ -202,6 +230,14 @@ class GalleryStoreTest(unittest.TestCase):
         self.assertEqual(slot, 3)
         self.assertIsNotNone(work)
 
+    def test_claim_mode_persisted(self):
+        self.store.ensure_day(self.works, "2026-12-19", slot_count=10)
+        result = self.store.claim("2026-12-19", 1001, "甲", 3, mode="group")
+        self.assertEqual(result.mode, "group")
+        reloaded = DailyStore(self.tmp / "daily.json")
+        reloaded.reload()
+        self.assertEqual(reloaded.claim_mode("2026-12-19", 1001), "group")
+
     def test_cooldown_avoids_recent_works(self):
         day1 = self.store.ensure_day(self.works, "2026-12-19", slot_count=10, cooldown_days=30)
         day2 = self.store.ensure_day(self.works, "2026-12-20", slot_count=10, cooldown_days=30)
@@ -247,6 +283,12 @@ class CommandTest(unittest.TestCase):
         }
         for text, expected in cases.items():
             self.assertEqual(parse_command(text), expected, text)
+
+    def test_split_mode(self):
+        self.assertEqual(split_mode("/flip 3 群发"), ("/flip 3", "group"))
+        self.assertEqual(split_mode("/flip 3 私信"), ("/flip 3", "private"))
+        self.assertEqual(split_mode("/flip 3，群发"), ("/flip 3", "group"))
+        self.assertEqual(split_mode("/flip 3"), ("/flip 3", None))
 
     def test_extract_text_from_segments_and_cq(self):
         payload = {
@@ -344,17 +386,19 @@ class BotFlowTest(unittest.TestCase):
         self.assertIsNotNone(work)
         self.assertNotIn(work.title, notice)
 
-        private_calls = self.fake.actions("send_private_msg")
-        self.assertGreaterEqual(len(private_calls), 4)  # 信息 + 图片（视频作品会更多）
-        self.assertIn("每日随机作品", message_text(private_calls[0]))
-        image_segments = [
-            call
-            for call in private_calls[1:]
-            if call[1]["message"][0]["type"] == "image"
-        ]
-        self.assertEqual(len(image_segments), 3)
-        self.assertTrue(image_segments[0][1]["message"][0]["data"]["file"].startswith("file://"))
-        self.assertEqual(private_calls[0][1]["user_id"], 1001)
+        private_calls = self.fake.actions("send_private_forward_msg")
+        self.assertEqual(len(private_calls), 1)
+        payload = private_calls[0][1]
+        self.assertEqual(payload["user_id"], 1001)
+        nodes = forward_nodes(private_calls[0])
+        self.assertTrue(nodes)
+        self.assertTrue(all(node["type"] == "node" for node in nodes))
+        self.assertEqual(nodes[0]["data"]["uin"], "10000")
+        self.assertIn("每日随机作品", forward_text(nodes))
+        self.assertIn(work.title, forward_text(nodes))
+        images = forward_segments(nodes, "image")
+        self.assertEqual(len(images), 3)
+        self.assertTrue(images[0]["data"]["file"].startswith("file://"))
         self.assertEqual(private_calls[0][2], "Bearer secret-token")
 
     def test_duplicate_message_ignored(self):
@@ -362,7 +406,7 @@ class BotFlowTest(unittest.TestCase):
         self.service.handle_event(event)
         self.service.handle_event(event)
         self.assertEqual(len(self.fake.actions("send_group_msg")), 1)
-        self.assertGreaterEqual(len(self.fake.actions("send_private_msg")), 4)
+        self.assertEqual(len(self.fake.actions("send_private_forward_msg")), 1)
 
     def test_other_group_and_self_ignored(self):
         self.service.handle_event(self.event("翻", group=999999))
@@ -374,9 +418,7 @@ class BotFlowTest(unittest.TestCase):
         for offset in range(2, 11):
             self.service.handle_event(self.event("翻", qq=1000 + offset))
         self.assertEqual(self.store.summary(), (10, 10))
-        self.assertGreaterEqual(
-            len([c for c in self.fake.actions("send_private_msg") if "user_id" in c[1]]), 40
-        )
+        self.assertEqual(len(self.fake.actions("send_private_forward_msg")), 10)
 
         self.service.handle_event(self.event("翻", qq=3001))
         last_group = message_text(self.fake.actions("send_group_msg")[-1])
@@ -398,13 +440,13 @@ class BotFlowTest(unittest.TestCase):
 
         self.service._resend_at[1001] = 0
         self.service.handle_event(self.event("重发", qq=1001))
-        self.assertGreaterEqual(len(self.fake.actions("send_private_msg")), 4)
+        self.assertEqual(len(self.fake.actions("send_private_forward_msg")), 1)
         self.assertIn("已重新私信 2 号牌", message_text(self.fake.actions("send_group_msg")[-1]))
 
     def test_private_fallback_to_group_temp_session(self):
         self.fake.fail_private = True
         self.service.handle_event(self.event("翻 4", qq=1001))
-        private_calls = self.fake.actions("send_private_msg")
+        private_calls = self.fake.actions("send_private_forward_msg")
         self.assertTrue(private_calls)
         self.assertTrue(any(call[1].get("group_id") == 123456 for call in private_calls))
         self.assertEqual(private_calls[-1][1].get("group_id"), 123456)
@@ -415,6 +457,7 @@ class BotFlowTest(unittest.TestCase):
         help_text = message_text(self.fake.actions("send_group_msg")[0])
         self.assertIn("Pixiv 群每日翻牌", help_text)
         self.assertIn("/flip 3", help_text)
+        self.assertIn("/flip 3 群发", help_text)
         self.assertIn("/board", help_text)
 
         self.fake.reset()
@@ -449,7 +492,30 @@ class BotFlowTest(unittest.TestCase):
         self.fake.reset()
         self.service.handle_event(self.event("/mine", qq=1001))
         self.assertIn("刚刚已经发过一次", message_text(self.fake.actions("send_group_msg")[0]))
-        self.assertEqual(self.fake.actions("send_private_msg"), [])
+        self.assertEqual(self.fake.actions("send_private_forward_msg"), [])
+
+    def test_group_delivery_mode_and_mine(self):
+        self.service.handle_event(self.event("/flip 2 群发", qq=1001))
+        self.assertEqual(self.store.claim_mode(today_text(), 1001), "group")
+        self.assertEqual(self.fake.actions("send_private_forward_msg"), [])
+        forwards = self.fake.actions("send_group_forward_msg")
+        self.assertEqual(len(forwards), 1)
+        self.assertEqual(forwards[0][1]["group_id"], 123456)
+        self.assertIn("每日随机作品", forward_text(forward_nodes(forwards[0])))
+        self.assertIn("发到群里", message_text(self.fake.actions("send_group_msg")[0]))
+
+        self.fake.reset()
+        self.service._resend_at[1001] = 0
+        self.service.handle_event(self.event("/mine", qq=1001))
+        self.assertEqual(len(self.fake.actions("send_group_forward_msg")), 1)
+        self.assertEqual(self.fake.actions("send_private_forward_msg"), [])
+        self.assertIn("已重新发到群里", message_text(self.fake.actions("send_group_msg")[0]))
+
+    def test_explicit_private_suffix(self):
+        self.service.handle_event(self.event("/flip 2 私信", qq=1001))
+        self.assertEqual(self.store.claim_mode(today_text(), 1001), "private")
+        self.assertEqual(len(self.fake.actions("send_private_forward_msg")), 1)
+        self.assertEqual(self.fake.actions("send_group_forward_msg"), [])
 
 
 class ClientTest(unittest.TestCase):
@@ -468,6 +534,86 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(call[1]["group_id"], 123)
         self.assertEqual(message_text(call), "你好")
         self.assertEqual(call[2], "Bearer token")
+
+    def test_forward_actions(self):
+        nodes = [
+            {
+                "type": "node",
+                "data": {
+                    "name": "测试机器人",
+                    "uin": "10000",
+                    "content": [{"type": "text", "data": {"text": "转发内容"}}],
+                },
+            }
+        ]
+        self.client.send_private_forward(123, nodes, summary="测试")
+        private_call = self.fake.actions("send_private_forward_msg")[0]
+        self.assertEqual(private_call[1]["user_id"], 123)
+        self.assertEqual(private_call[1]["messages"], nodes)
+        self.assertEqual(private_call[1]["summary"], "测试")
+
+        self.client.send_group_forward(456, nodes, summary="测试")
+        group_call = self.fake.actions("send_group_forward_msg")[0]
+        self.assertEqual(group_call[1]["group_id"], 456)
+        self.assertEqual(group_call[1]["messages"], nodes)
+
+
+class EventServerTest(unittest.TestCase):
+    def setUp(self):
+        self.received: list[dict] = []
+        self.server = EventServer(
+            "127.0.0.1",
+            0,
+            self.received.append,
+            logger=lambda _text: None,
+        )
+        self.server.start()
+
+    def tearDown(self):
+        self.server.stop()
+
+    def _post(self, body: bytes, chunked: bool) -> int:
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", self.server.bound_port, timeout=5
+        )
+        connection.putrequest("POST", "/event")
+        connection.putheader("Content-Type", "application/json")
+        if chunked:
+            connection.putheader("Transfer-Encoding", "chunked")
+        else:
+            connection.putheader("Content-Length", str(len(body)))
+        connection.endheaders()
+        if chunked:
+            for part in (body[:20], body[20:]):
+                connection.send(b"%x\r\n" % len(part) + part + b"\r\n")
+            connection.send(b"0\r\n\r\n")
+        else:
+            connection.send(body)
+        response = connection.getresponse()
+        status = response.status
+        response.read()
+        connection.close()
+        return status
+
+    def _wait_received(self):
+        for _ in range(100):
+            if self.received:
+                return
+            time.sleep(0.02)
+
+    def test_chunked_event_is_accepted(self):
+        payload = {"post_type": "message", "message": "/help", "group_id": 123456}
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.assertEqual(self._post(body, chunked=True), 204)
+        self._wait_received()
+        self.assertEqual(self.received, [payload])
+
+    def test_content_length_event_is_accepted(self):
+        payload = {"post_type": "message", "message": "/board"}
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.assertEqual(self._post(body, chunked=False), 204)
+        self._wait_received()
+        self.assertEqual(self.received, [payload])
 
 
 class ConfigTest(unittest.TestCase):

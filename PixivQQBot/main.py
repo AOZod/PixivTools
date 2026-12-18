@@ -373,7 +373,7 @@ class MainWindow(QMainWindow):
 
         tip = QLabel(
             "群内 @机器人 后发送「/help」查看全部指令，例如「/flip」「/flip 3」「/board」；"
-            "群消息只公布牌号，作品信息与文件仅通过私信发送。"
+            "默认私信，指令末尾加「群发」可把作品聊天记录发到群里。"
         )
         tip.setObjectName("Muted")
         tip.setWordWrap(True)

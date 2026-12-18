@@ -32,6 +32,11 @@ class ClaimResult:
     total: int = 0
     claimed: int = 0
     remaining: int = 0
+    mode: str = "private"
+
+
+def normalize_mode(mode: str) -> str:
+    return "group" if str(mode or "").strip().casefold() in ("group", "群发", "public") else "private"
 
 
 def today_text() -> str:
@@ -125,6 +130,14 @@ class DailyStore:
         with self._lock:
             claim = self.day(today)["claims"].get(str(slot))
             return claim if isinstance(claim, dict) else None
+
+    def claim_mode(self, today: str, qq: int) -> str:
+        with self._lock:
+            slot, _work = self.claim_of(today, qq)
+            if not slot:
+                return "private"
+            claim = self.claimed_by(today, slot) or {}
+            return normalize_mode(claim.get("mode") or "private")
 
     # ------------------------------------------------------------ 抽牌
 
@@ -235,7 +248,9 @@ class DailyStore:
         qq: int,
         name: str,
         slot: int | None = None,
+        mode: str = "private",
     ) -> ClaimResult:
+        mode = normalize_mode(mode)
         with self._lock:
             day = self.day(today)
             cards = day["cards"]
@@ -246,6 +261,7 @@ class DailyStore:
 
             if qq_key in users:
                 existing = int(users[qq_key])
+                existing_claim = claims.get(str(existing)) or {}
                 return ClaimResult(
                     STATUS_ALREADY,
                     slot=existing,
@@ -253,6 +269,7 @@ class DailyStore:
                     total=total,
                     claimed=len(claims),
                     remaining=max(0, total - len(claims)),
+                    mode=normalize_mode(existing_claim.get("mode") or "private"),
                 )
             if total <= 0:
                 return ClaimResult(STATUS_EMPTY, total=0)
@@ -285,6 +302,7 @@ class DailyStore:
                 "qq": int(qq),
                 "name": _clean_name(name),
                 "time": time.strftime("%H:%M:%S"),
+                "mode": mode,
             }
             users[qq_key] = slot
             self._save()
@@ -296,4 +314,5 @@ class DailyStore:
                 total=total,
                 claimed=len(claims),
                 remaining=max(0, total - len(claims)),
+                mode=mode,
             )

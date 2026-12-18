@@ -90,6 +90,31 @@ class OneBotClient:
     def send_private_text(self, user_id: int, text: str, group_id: int | None = None) -> dict:
         return self.send_private(user_id, text_segments(text), group_id)
 
+    def send_group_forward(
+        self,
+        group_id: int,
+        messages: list[dict],
+        summary: str = "",
+    ) -> dict:
+        params = {"group_id": int(group_id), "messages": messages}
+        if summary:
+            params["summary"] = summary
+        return self.call("send_group_forward_msg", **params)
+
+    def send_private_forward(
+        self,
+        user_id: int,
+        messages: list[dict],
+        group_id: int | None = None,
+        summary: str = "",
+    ) -> dict:
+        params = {"user_id": int(user_id), "messages": messages}
+        if group_id:
+            params["group_id"] = int(group_id)
+        if summary:
+            params["summary"] = summary
+        return self.call("send_private_forward_msg", **params)
+
 
 class EventServer:
     """接收 NapCat 的 HTTP 事件上报，每个事件在独立线程处理。"""
