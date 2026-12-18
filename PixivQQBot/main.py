@@ -9,7 +9,7 @@ import time
 import traceback
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -53,6 +53,8 @@ FONT = "Microsoft YaHei UI"
 
 STYLE = """
 QMainWindow, QWidget#Root { background: #f2f4f7; }
+QDialog, QMessageBox { background: #ffffff; }
+QMessageBox QLabel { color: #1f2329; }
 QFrame#TopBar { background: #ffffff; border-bottom: 1px solid #e7ebf1; }
 QFrame#Card { background: #ffffff; border: 1px solid #e6eaf0; border-radius: 12px; }
 QLabel { color: #1f2329; }
@@ -589,8 +591,8 @@ class MainWindow(QMainWindow):
         if not ok:
             return
         qq_text = text.strip()
-        if not qq_text.isdigit():
-            QMessageBox.warning(self, "QQ 号不正确", "请输入纯数字 QQ 号。")
+        if not qq_text.isdigit() or len(qq_text) < 5:
+            QMessageBox.warning(self, "QQ 号不正确", "请输入真实 QQ 号（纯数字，至少 5 位）。")
             return
         client = self._client()
         qq = int(qq_text)
@@ -636,10 +638,19 @@ class MainWindow(QMainWindow):
         if tag == "conn":
             self.test_button.setEnabled(True)
             self.append_log_view("连接失败：%s" % message)
-            QMessageBox.warning(self, "连接失败", message)
+            QMessageBox.warning(
+                self,
+                "连接失败",
+                "%s\n\n请确认 NapCat 已启动，并在 WebUI 的「网络配置」中开启 HTTP 服务器；"
+                "地址、端口和 Token 需要与上方填写的一致。" % message,
+            )
         elif tag == "dm":
             self.append_log_view("测试私信失败：%s" % message)
-            QMessageBox.warning(self, "发送失败", message)
+            QMessageBox.warning(
+                self,
+                "发送失败",
+                "%s\n\n请确认 OneBot 已连接，且测试 QQ 已添加机器人为好友。" % message,
+            )
         elif tag == "lib":
             self.gallery_label.setText("图库：未找到可用索引")
             self.gallery_label.setToolTip(str(GALLERY_INDEX))
@@ -727,6 +738,19 @@ def main() -> int:
     app.setApplicationVersion(APP_VERSION)
     app.setOrganizationName("PixivTools")
     app.setStyle("Fusion")
+    palette = QPalette()
+    palette.setColor(QPalette.Window, QColor("#f2f4f7"))
+    palette.setColor(QPalette.WindowText, QColor("#1f2329"))
+    palette.setColor(QPalette.Base, QColor("#ffffff"))
+    palette.setColor(QPalette.AlternateBase, QColor("#fafbfc"))
+    palette.setColor(QPalette.Text, QColor("#1f2329"))
+    palette.setColor(QPalette.Button, QColor("#ffffff"))
+    palette.setColor(QPalette.ButtonText, QColor("#1f2329"))
+    palette.setColor(QPalette.ToolTipBase, QColor("#ffffff"))
+    palette.setColor(QPalette.ToolTipText, QColor("#1f2329"))
+    palette.setColor(QPalette.Highlight, QColor("#2f6bff"))
+    palette.setColor(QPalette.HighlightedText, QColor("#ffffff"))
+    app.setPalette(palette)
     app.setWindowIcon(make_icon())
     app.setQuitOnLastWindowClosed(False)
 
