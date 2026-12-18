@@ -10,6 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
+MAX_EVENT_BODY = 16 * 1024 * 1024
+
 
 class OneBotError(RuntimeError):
     def __init__(self, message: str, retcode=None):
@@ -105,6 +107,16 @@ class EventServer:
     def running(self) -> bool:
         return self._server is not None
 
+    @property
+    def bound_port(self) -> int:
+        server = self._server
+        if server is not None:
+            try:
+                return int(server.server_address[1])
+            except (IndexError, TypeError, ValueError):
+                pass
+        return self.port
+
     def start(self) -> None:
         if self._server is not None:
             return
@@ -153,21 +165,68 @@ class EventServer:
 class _EventHandler(BaseHTTPRequestHandler):
     server_version = "PixivQQBot/1.0"
 
-    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 约定
-        if urlparse(self.path).path != "/event":
-            self.send_error(404)
-            return
+    def _read_chunked(self) -> bytes | None:
+        """NapCat 的 HTTP 上报使用 chunked 编码，需要手动解包。"""
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            line = self.rfile.readline(65536)
+            if not line:
+                return None
+            size_text = line.strip().split(b";", 1)[0]
+            try:
+                size = int(size_text, 16)
+            except ValueError:
+                return None
+            if size < 0:
+                return None
+            if size == 0:
+                for _ in range(32):
+                    trailer = self.rfile.readline(65536)
+                    if trailer in (b"\r\n", b"\n", b""):
+                        break
+                return b"".join(chunks)
+            total += size
+            if total > MAX_EVENT_BODY:
+                return None
+            data = self.rfile.read(size)
+            if len(data) != size:
+                return None
+            chunks.append(data)
+            self.rfile.read(2)  # 每个分块后的 CRLF
+
+    def _read_body(self) -> bytes | None:
+        transfer = str(self.headers.get("Transfer-Encoding") or "").lower()
+        if "chunked" in transfer:
+            return self._read_chunked()
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
-            length = 0
-        if length <= 0 or length > 16 * 1024 * 1024:
+            return None
+        if length <= 0 or length > MAX_EVENT_BODY:
+            return None
+        return self.rfile.read(length)
+
+    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 约定
+        app: EventServer = self.server.app  # type: ignore[attr-defined]
+        if urlparse(self.path).path != "/event":
+            self.send_error(404)
+            return
+        body = self._read_body()
+        if body is None:
+            app.logger(
+                "事件上报被拒绝：无法读取请求体（Transfer-Encoding=%s，Content-Length=%s）"
+                % (
+                    self.headers.get("Transfer-Encoding") or "无",
+                    self.headers.get("Content-Length") or "无",
+                )
+            )
             self.send_error(400)
             return
         try:
-            body = self.rfile.read(length)
             payload = json.loads(body.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
+            app.logger("事件上报被拒绝：请求体不是有效 JSON")
             self.send_error(400)
             return
         if not isinstance(payload, dict):
@@ -175,7 +234,6 @@ class _EventHandler(BaseHTTPRequestHandler):
             return
         self.send_response(204)
         self.end_headers()
-        app: EventServer = self.server.app  # type: ignore[attr-defined]
         app.dispatch(payload)
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
