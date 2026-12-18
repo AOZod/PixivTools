@@ -124,6 +124,17 @@ class Bridge(QObject):
     async_error = Signal(str, str)
 
 
+class WheelSafeSpinBox(QSpinBox):
+    """忽略鼠标滚轮，避免滚动设置页时误改数值。"""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802 - Qt 约定
+        event.ignore()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, minimized: bool = False):
         super().__init__()
@@ -257,7 +268,7 @@ class MainWindow(QMainWindow):
         self.group_edit.setPlaceholderText("例如 123456789，多个群用逗号分隔")
         row = self._add_field(grid, row, "服务群号", self.group_edit)
 
-        self.port_spin = QSpinBox()
+        self.port_spin = WheelSafeSpinBox()
         self.port_spin.setRange(1024, 65535)
         row = self._add_field(grid, row, "事件监听端口", self.port_spin)
 
@@ -271,16 +282,16 @@ class MainWindow(QMainWindow):
         grid2.setColumnStretch(1, 1)
         row = 0
 
-        self.slot_spin = QSpinBox()
+        self.slot_spin = WheelSafeSpinBox()
         self.slot_spin.setRange(1, 30)
         row = self._add_field(grid2, row, "每日名额", self.slot_spin)
 
-        self.cooldown_spin = QSpinBox()
+        self.cooldown_spin = WheelSafeSpinBox()
         self.cooldown_spin.setRange(0, 365)
         self.cooldown_spin.setSuffix(" 天")
         row = self._add_field(grid2, row, "作品冷却", self.cooldown_spin)
 
-        self.max_media_spin = QSpinBox()
+        self.max_media_spin = WheelSafeSpinBox()
         self.max_media_spin.setRange(0, 100)
         self.max_media_spin.setSuffix(" 个")
         row = self._add_field(grid2, row, "单个作品最多发送", self.max_media_spin)
