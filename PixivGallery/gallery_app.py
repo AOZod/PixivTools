@@ -128,6 +128,7 @@ DAILY_FILE = CONFIG_DIR / "daily_random.json"
 DAILY_CARD_COUNT = 10
 DAILY_PICK_LIMIT = 5
 INFO_CARD_MAX_WORKS = 20
+APP_VERSION = "1.0.0"
 
 _CRASH_LOG_HANDLE = None
 _QT_MESSAGE_HANDLER = None
@@ -1616,7 +1617,7 @@ class MainWindow(QMainWindow):
         self.thumbs = ThumbnailManager(self)
         self.thumbs.loaded.connect(self.on_thumb_loaded)
 
-        self.setWindowTitle("Pixiv 图库")
+        self.setWindowTitle("Pixiv 图库 v%s" % APP_VERSION)
         self.resize(1440, 900)
         self.setMinimumSize(1100, 720)
         self.build_ui()
@@ -3432,6 +3433,7 @@ class MainWindow(QMainWindow):
 def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("Pixiv 图库")
+    app.setApplicationVersion(APP_VERSION)
     app.setFont(QFont(FONT, 9))
     app.setStyleSheet(STYLE)
     _install_crash_log()

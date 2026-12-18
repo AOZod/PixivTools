@@ -58,6 +58,7 @@ from pixiv_api import ByteCounter, PixivClient, PixivError, PixivRateLimitError
 
 FONT = "Microsoft YaHei UI"
 APP_NAME = "PixivSaver"
+APP_VERSION = "1.0.0"
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / APP_NAME
 CONFIG_FILE = CONFIG_DIR / "config.json"
 TASKS_FILE = CONFIG_DIR / "tasks.json"
@@ -1220,7 +1221,7 @@ class SettingsDialog(QDialog):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Pixiv 下载器")
+        self.setWindowTitle("Pixiv 下载器 v%s" % APP_VERSION)
         self.resize(1280, 820)
         self.setMinimumSize(1080, 700)
         self.setStyleSheet(STYLE)
@@ -1311,7 +1312,7 @@ class MainWindow(QMainWindow):
         settings_btn.setObjectName("Nav")
         settings_btn.clicked.connect(self._open_settings)
         side.addWidget(settings_btn)
-        version = QLabel("本地下载 · 单作者串行")
+        version = QLabel("v%s · 单作者串行" % APP_VERSION)
         version.setObjectName("Muted")
         version.setStyleSheet("color:#9aa2ad; font-size:8pt;")
         side.addWidget(version)
@@ -2368,6 +2369,7 @@ class MainWindow(QMainWindow):
 def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("Pixiv 下载器")
+    app.setApplicationVersion(APP_VERSION)
     app.setFont(QFont(FONT, 9))
     window = MainWindow()
     window.show()
