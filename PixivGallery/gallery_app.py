@@ -1349,10 +1349,13 @@ class DailyRandomDialog(QDialog):
         self.flip_selected_btn.clicked.connect(self._flip_pending)
         self.view_btn = QPushButton("查看随机作品")
         self.view_btn.clicked.connect(self._view_daily_works)
+        history_btn = QPushButton("历史记录")
+        history_btn.clicked.connect(self.window.open_flip_history)
         close_btn = QPushButton("关闭")
         close_btn.clicked.connect(self.close)
         footer.addWidget(self.flip_selected_btn)
         footer.addWidget(self.view_btn)
+        footer.addWidget(history_btn)
         footer.addWidget(close_btn)
         layout.addLayout(footer)
 
@@ -1622,6 +1625,251 @@ class DailyRandomDialog(QDialog):
             self.window.open_viewer_for(works, 0)
 
 
+WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def _weekday_text(date_text: str) -> str:
+    try:
+        return WEEKDAYS[time.strptime(date_text, "%Y-%m-%d").tm_wday]
+    except ValueError:
+        return ""
+
+
+class FlipHistoryCard(QFrame):
+    """翻牌记录里的一张作品卡：缩略图 + 标题，双击查看。"""
+
+    double_clicked = Signal(object)
+
+    def __init__(self, work: Work, parent=None):
+        super().__init__(parent)
+        self.work = work
+        self.setObjectName("HistoryCard")
+        self.setFixedWidth(152)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("%s\n%s\n双击查看" % (work.title, work.author))
+        self.setStyleSheet(
+            "QFrame#HistoryCard { background: #ffffff; border-radius: 8px; }"
+        )
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(5)
+
+        self.thumb = QLabel("…")
+        self.thumb.setFixedSize(140, 140)
+        self.thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.thumb.setStyleSheet(
+            "background: #f2f4f7; border-radius: 8px; color: #9aa2ad; font-size: 9pt;"
+        )
+        layout.addWidget(self.thumb)
+
+        title = QLabel(
+            QFontMetrics(QFont(FONT, 9)).elidedText(
+                work.title, Qt.TextElideMode.ElideRight, 136
+            )
+        )
+        title.setFixedWidth(140)
+        title.setStyleSheet("color: #1f2329; font-size: 9pt;")
+        layout.addWidget(title)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.double_clicked.emit(self.work)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+
+class FlipHistoryDialog(QDialog):
+    """按日期倒序排列的竖版翻牌纪年表。"""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        self.setWindowTitle("翻牌记录")
+        self.setModal(False)
+        self.resize(1100, 760)
+        self.setMinimumSize(1080, 560)
+        self._thumb_labels: dict[str, QLabel] = {}
+        self.window.thumbs.loaded.connect(self._on_thumb_loaded)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 18)
+        layout.setSpacing(12)
+
+        header = QHBoxLayout()
+        title_box = QVBoxLayout()
+        title_box.setSpacing(2)
+        title = QLabel("翻牌记录")
+        title.setObjectName("SectionTitle")
+        title_box.addWidget(title)
+        self.sub_label = QLabel("")
+        self.sub_label.setObjectName("Muted")
+        title_box.addWidget(self.sub_label)
+        header.addLayout(title_box)
+        header.addStretch(1)
+        close_btn = QPushButton("关闭")
+        close_btn.clicked.connect(self.close)
+        header.addWidget(close_btn)
+        layout.addLayout(header)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.container = QWidget()
+        self.entries = QVBoxLayout(self.container)
+        self.entries.setContentsMargins(0, 2, 8, 0)
+        self.entries.setSpacing(0)
+        self.scroll.setWidget(self.container)
+        layout.addWidget(self.scroll, 1)
+        self.reload()
+
+    def reload(self) -> None:
+        while self.entries.count():
+            item = self.entries.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._thumb_labels.clear()
+
+        state = load_daily_state()
+        works_by_key: dict[str, Work] = {}
+        for work in list(self.window.library_works or self.window.works or []):
+            works_by_key.setdefault(daily_key(work), work)
+
+        rows: list[tuple[str, list[Work], int]] = []
+        for date, day in sorted((state.get("days") or {}).items(), reverse=True):
+            if not isinstance(day, dict):
+                continue
+            flipped = [
+                key
+                for key in (day.get("flipped") or [])
+                if isinstance(key, str) and key
+            ]
+            if not flipped:
+                continue
+            works = [works_by_key[key] for key in flipped if key in works_by_key]
+            rows.append((date, works, len(flipped) - len(works)))
+
+        total = sum(len(works) for _, works, _ in rows)
+        if rows:
+            self.sub_label.setText("共 %d 天 · 翻开 %d 张" % (len(rows), total))
+        else:
+            self.sub_label.setText("")
+
+        if not rows:
+            empty = QLabel("还没有翻牌记录\n每天在「每日随机」里翻开作品后，会在这里留下记录")
+            empty.setObjectName("Muted")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.entries.addWidget(empty)
+            self.entries.addStretch(1)
+            return
+
+        today = time.strftime("%Y-%m-%d")
+        for date, works, missing in rows:
+            self.entries.addWidget(self._build_entry(date, works, missing, today))
+        self.entries.addStretch(1)
+
+    def _build_entry(
+        self, date: str, works: list[Work], missing: int, today: str
+    ) -> QWidget:
+        entry = QWidget()
+        row = QHBoxLayout(entry)
+        row.setContentsMargins(0, 0, 0, 12)
+        row.setSpacing(12)
+
+        rail = QWidget()
+        rail.setFixedWidth(168)
+        rail_layout = QHBoxLayout(rail)
+        rail_layout.setContentsMargins(0, 0, 0, 0)
+        rail_layout.setSpacing(8)
+
+        info = QVBoxLayout()
+        info.setContentsMargins(0, 0, 0, 0)
+        info.setSpacing(2)
+        date_text = date + (" · 今天" if date == today else "")
+        date_label = QLabel(date_text)
+        date_label.setStyleSheet(
+            "font-weight: 700; font-size: 11pt; color: #1f2329;"
+        )
+        info.addWidget(date_label)
+        meta_parts = []
+        weekday = _weekday_text(date)
+        if weekday:
+            meta_parts.append(weekday)
+        meta_parts.append("翻开 %d 张" % len(works))
+        if missing:
+            meta_parts.append("%d 张已不在图库" % missing)
+        meta = QLabel("　".join(meta_parts))
+        meta.setObjectName("Muted")
+        meta.setWordWrap(True)
+        info.addWidget(meta)
+        info.addStretch(1)
+        rail_layout.addLayout(info, 1)
+
+        node = QVBoxLayout()
+        node.setContentsMargins(0, 0, 0, 0)
+        node.setSpacing(0)
+        dot = QLabel("●")
+        dot.setStyleSheet("color: #2f6bff; font-size: 10pt;")
+        dot.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        node.addWidget(dot)
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.VLine)
+        line.setStyleSheet("color: #dbe2ea;")
+        node.addWidget(line, 1, Qt.AlignmentFlag.AlignHCenter)
+        rail_layout.addLayout(node)
+        row.addWidget(rail)
+
+        card = QFrame()
+        card.setObjectName("DayCard")
+        card.setStyleSheet(
+            "QFrame#DayCard { background: #ffffff; border: 1px solid #e6eaf0;"
+            " border-radius: 10px; }"
+        )
+        grid = QGridLayout(card)
+        grid.setContentsMargins(12, 12, 12, 12)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(10)
+        if works:
+            for index, work in enumerate(works):
+                item = FlipHistoryCard(work)
+                item.double_clicked.connect(
+                    lambda clicked, day_works=list(works): self._open_work(
+                        day_works, clicked
+                    )
+                )
+                grid.addWidget(item, index // 5, index % 5)
+                source = self.window._cover_path(work)
+                if source is not None:
+                    self._thumb_labels[work.key] = item.thumb
+                    self.window.thumbs.request(work.key, source)
+                else:
+                    item.thumb.setText("无图")
+        else:
+            empty = QLabel("这些作品已不在图库中")
+            empty.setObjectName("Muted")
+            grid.addWidget(empty, 0, 0)
+        grid.setColumnStretch(5, 1)
+        row.addWidget(card, 1)
+        return entry
+
+    def _open_work(self, works: list[Work], work: Work) -> None:
+        if work not in works:
+            return
+        self.window.open_viewer_for(list(works), works.index(work))
+
+    def _on_thumb_loaded(self, key: str, image: QImage) -> None:
+        label = self._thumb_labels.pop(key, None)
+        if label is None or image.isNull():
+            return
+        pixmap = QPixmap.fromImage(image).scaled(
+            label.size(),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        label.setPixmap(pixmap)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -1661,6 +1909,7 @@ class MainWindow(QMainWindow):
         self.progress_dialog: QProgressDialog | None = None
         self.viewer: ImageViewer | None = None
         self.daily_dialog: DailyRandomDialog | None = None
+        self.flip_history_dialog: FlipHistoryDialog | None = None
         self._item_by_key: dict[str, QListWidgetItem] = {}
         self._thumb_cache: dict[str, QImage] = {}
         self._loaded_order: list[str] = []
@@ -1730,12 +1979,16 @@ class MainWindow(QMainWindow):
         self.settings_btn = QPushButton("设置")
         self.daily_btn = QPushButton("每日随机")
         self.daily_btn.setToolTip("查看今天的随机作品")
+        self.history_btn = QPushButton("翻牌记录")
+        self.history_btn.setToolTip("按日期查看每天翻开过的作品")
         self.export_authors_btn = QPushButton("导出作者")
         self.export_authors_btn.setToolTip("把所有作者导出为 TXT，可导入 Pixiv 下载器")
         self.refresh_btn.clicked.connect(self.refresh_current)
         self.settings_btn.clicked.connect(self.open_settings)
         self.daily_btn.clicked.connect(self.open_daily_random)
+        self.history_btn.clicked.connect(self.open_flip_history)
         self.export_authors_btn.clicked.connect(self.export_authors)
+        top_layout.addWidget(self.history_btn)
         top_layout.addWidget(self.export_authors_btn)
         top_layout.addWidget(self.daily_btn)
         top_layout.addWidget(self.refresh_btn)
@@ -2816,6 +3069,18 @@ class MainWindow(QMainWindow):
 
     def _on_daily_closed(self, *_args) -> None:
         self.daily_dialog = None
+
+    def open_flip_history(self) -> None:
+        if self.flip_history_dialog is not None:
+            self.flip_history_dialog.reload()
+            self.flip_history_dialog.show()
+            self.flip_history_dialog.raise_()
+            self.flip_history_dialog.activateWindow()
+            return
+        self.flip_history_dialog = FlipHistoryDialog(self)
+        self.flip_history_dialog.show()
+        self.flip_history_dialog.raise_()
+        self.flip_history_dialog.activateWindow()
 
     def _schedule_daily_auto_open(self) -> None:
         QTimer.singleShot(500, self.maybe_auto_open_daily)
