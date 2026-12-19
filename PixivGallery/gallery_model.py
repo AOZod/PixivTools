@@ -855,6 +855,7 @@ class InfiniteRandomSession:
         self.current_key = ""
         self.round = 0
         self._history: list[str] = []
+        self._forward: list[str] = []
         self._load()
         self._reconcile()
 
@@ -898,11 +899,28 @@ class InfiniteRandomSession:
                     seen.add(key)
                     remaining.append(key)
             self.remaining = remaining
+        self._history = self._load_key_list(data.get("history"))
+        self._forward = self._load_key_list(data.get("forward"))
+
+    def _load_key_list(self, value) -> list[str]:
+        if not isinstance(value, list):
+            return []
+        keys = [str(item) for item in value if str(item) in self._works]
+        return keys[-500:]
+
+    def _push_history(self, key: str) -> None:
+        if not key:
+            return
+        self._history.append(key)
+        if len(self._history) > 500:
+            del self._history[:-500]
 
     def _reconcile(self) -> None:
         if not self._works:
             self.current_key = ""
             self.remaining = []
+            self._history = []
+            self._forward = []
             return
         if self.current_key not in self._works:
             self.current_key = ""
@@ -929,8 +947,13 @@ class InfiniteRandomSession:
     def next_work(self) -> Work | None:
         if not self._works:
             return None
-        if self.current_key:
-            self._history.append(self.current_key)
+        # 回看历史后前进：优先沿原路返回，不消耗本轮未播放队列。
+        if self._forward:
+            self._push_history(self.current_key)
+            self.current_key = self._forward.pop()
+            self.save()
+            return self.current_work()
+        self._push_history(self.current_key)
         if not self.remaining:
             self._begin_round(self.current_key)
         else:
@@ -941,6 +964,10 @@ class InfiniteRandomSession:
     def previous_work(self) -> Work | None:
         if not self._history:
             return None
+        if self.current_key:
+            self._forward.append(self.current_key)
+            if len(self._forward) > 500:
+                del self._forward[:-500]
         self.current_key = self._history.pop()
         self.save()
         return self.current_work()
@@ -953,6 +980,8 @@ class InfiniteRandomSession:
                 "round": int(self.round),
                 "current": self.current_key,
                 "remaining": list(self.remaining),
+                "history": list(self._history),
+                "forward": list(self._forward),
             }
             tmp = self.state_file.with_name(self.state_file.name + ".tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
