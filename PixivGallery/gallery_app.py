@@ -94,6 +94,8 @@ from gallery_model import (
     CONFIG_DIR,
     Config,
     DEFAULT_SHORTCUTS,
+    INFINITE_RANDOM_FILE,
+    InfiniteRandomSession,
     Media,
     ThumbSignals,
     ThumbTask,
@@ -106,15 +108,18 @@ from gallery_model import (
     index_favorites,
     index_works,
     load_library_index,
+    load_xp_keys,
     remove_favorite_image,
     remove_favorite_work,
     save_library_index,
+    save_xp_keys,
     scan_favorites_index,
     scan_library,
     scan_library_incremental,
     load_thumbnail,
     send_to_recycle_bin,
     video_poster,
+    work_identity,
 )
 from gallery_viewer import ImageViewer
 import search_utils
@@ -144,7 +149,7 @@ TAG_SECTIONS_CACHE = CONFIG_DIR / "tag_sections_cache.pkl"
 DAILY_CARD_COUNT = 10
 DAILY_PICK_LIMIT = 5
 INFO_CARD_MAX_WORKS = 20
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.9.0"
 
 _CRASH_LOG_HANDLE = None
 _QT_MESSAGE_HANDLER = None
@@ -1910,9 +1915,12 @@ class MainWindow(QMainWindow):
         self.mode = "library"
         self.library_works: list[Work] = []
         self.favorites_works: list[Work] | None = None
+        self.xp_works: list[Work] | None = None
+        self.xp_keys: set[str] = load_xp_keys()
         self.works: list[Work] = []
         self.filtered: list[Work] = []
         self.favorites_index: dict[str, set[str]] = {}
+        self._infinite_session: InfiniteRandomSession | None = None
         self.selected_authors: set[str] = set()
         self.selected_groups: dict[str, list[str]] = {}
         self.disabled_tags: set[str] = set()
@@ -1998,7 +2006,9 @@ class MainWindow(QMainWindow):
 
         self.library_btn = QPushButton("图库")
         self.favorites_btn = QPushButton("收藏库")
-        for button in (self.library_btn, self.favorites_btn):
+        self.xp_btn = QPushButton("XP图库")
+        self.xp_btn.setToolTip("只显示标记为「符合XP」的作品")
+        for button in (self.library_btn, self.favorites_btn, self.xp_btn):
             button.setObjectName("Segment")
             button.setCheckable(True)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2007,14 +2017,19 @@ class MainWindow(QMainWindow):
         self.mode_group.setExclusive(True)
         self.mode_group.addButton(self.library_btn)
         self.mode_group.addButton(self.favorites_btn)
+        self.mode_group.addButton(self.xp_btn)
         self.library_btn.clicked.connect(lambda: self.switch_mode("library"))
         self.favorites_btn.clicked.connect(lambda: self.switch_mode("favorites"))
+        self.xp_btn.clicked.connect(lambda: self.switch_mode("xp"))
         top_layout.addWidget(self.library_btn)
         top_layout.addWidget(self.favorites_btn)
+        top_layout.addWidget(self.xp_btn)
         top_layout.addStretch(1)
 
         self.refresh_btn = QPushButton("刷新")
         self.settings_btn = QPushButton("设置")
+        self.infinite_btn = QPushButton("无限随机")
+        self.infinite_btn.setToolTip("按随机顺序连续播放全部图库作品，一轮全部播完后再开始下一轮")
         self.daily_btn = QPushButton("每日随机")
         self.daily_btn.setToolTip("查看今天的随机作品")
         self.history_btn = QPushButton("翻牌记录")
@@ -2023,11 +2038,13 @@ class MainWindow(QMainWindow):
         self.export_authors_btn.setToolTip("把所有作者导出为 TXT，可导入 Pixiv 下载器")
         self.refresh_btn.clicked.connect(self.refresh_current)
         self.settings_btn.clicked.connect(self.open_settings)
+        self.infinite_btn.clicked.connect(self.open_infinite_random)
         self.daily_btn.clicked.connect(self.open_daily_random)
         self.history_btn.clicked.connect(self.open_flip_history)
         self.export_authors_btn.clicked.connect(self.export_authors)
         top_layout.addWidget(self.history_btn)
         top_layout.addWidget(self.export_authors_btn)
+        top_layout.addWidget(self.infinite_btn)
         top_layout.addWidget(self.daily_btn)
         top_layout.addWidget(self.refresh_btn)
         top_layout.addWidget(self.settings_btn)
@@ -2323,7 +2340,11 @@ class MainWindow(QMainWindow):
         self._index_ready = True
         apply_favorite_state(works, self.favorites_index)
         self.library_works = works
-        self.set_source(works)
+        self.xp_works = None
+        if self.mode == "xp":
+            self.set_source(self._xp_source_works())
+        else:
+            self.set_source(works)
         cached = self._startup_index
         self._startup_index = None
         if self.config.background_refresh and cached:
@@ -2461,8 +2482,11 @@ class MainWindow(QMainWindow):
             changed = self._works_signature(works) != self._works_signature(self.library_works)
             self.library_works = works
             self.favorites_works = None
+            self.xp_works = None
             if self.mode == "library" and changed:
                 self.set_source(works)
+            elif self.mode == "xp" and changed:
+                self.set_source(self._xp_source_works())
             self._save_index()
         else:
             self.favorites_works = works
@@ -2491,6 +2515,8 @@ class MainWindow(QMainWindow):
         self.settings_btn.setEnabled(not busy)
         self.library_btn.setEnabled(not busy)
         self.favorites_btn.setEnabled(not busy)
+        self.xp_btn.setEnabled(not busy)
+        self.infinite_btn.setEnabled(not busy)
 
     def set_source(self, works: list[Work]) -> None:
         self.works = works
@@ -2501,6 +2527,10 @@ class MainWindow(QMainWindow):
     def refresh_current(self) -> None:
         if self.mode == "library":
             self.start_library_scan()
+        elif self.mode == "xp":
+            self.xp_works = None
+            self.set_source(self._xp_source_works())
+            self.update_status()
         else:
             if self.config.favorites_root:
                 self.favorites_works = None
@@ -2524,6 +2554,11 @@ class MainWindow(QMainWindow):
             else:
                 apply_favorite_state(self.favorites_works, self.favorites_index)
                 self.set_source(self.favorites_works)
+            self.update_status()
+        elif mode == "xp":
+            self.mode = "xp"
+            self.xp_works = self._xp_source_works()
+            self.set_source(self.xp_works)
             self.update_status()
         else:
             self.mode = "library"
@@ -3081,7 +3116,14 @@ class MainWindow(QMainWindow):
             works.append(work)
         active = bool(self.selected_authors or self.selected_groups or self.disabled_tags or year or month or day)
         self.filtered = works
-        self.filter_label.setText("筛选结果" if active else ("收藏库" if self.mode == "favorites" else "全部作品"))
+        if active:
+            self.filter_label.setText("筛选结果")
+        elif self.mode == "favorites":
+            self.filter_label.setText("收藏库")
+        elif self.mode == "xp":
+            self.filter_label.setText("XP图库")
+        else:
+            self.filter_label.setText("全部作品")
         self.filters_dirty = False
         self._update_filter_controls()
         self._update_view_tab_titles()
@@ -3127,6 +3169,13 @@ class MainWindow(QMainWindow):
                     self.show_empty(
                         "收藏库还是空的",
                         "在查看图片时按 F 收藏作品，或按 G 收藏当前图片",
+                        "切换到图库",
+                        lambda: self.library_btn.click(),
+                    )
+                elif self.mode == "xp":
+                    self.show_empty(
+                        "XP图库还是空的",
+                        "在查看图片或右键菜单里点击「符合XP」，即可把作品加入 XP 图库",
                         "切换到图库",
                         lambda: self.library_btn.click(),
                     )
@@ -3346,10 +3395,10 @@ class MainWindow(QMainWindow):
             return
         self.open_viewer_for(self.filtered, index)
 
-    def open_viewer_for(self, works: list[Work], index: int) -> None:
+    def open_viewer_for(self, works: list[Work], index: int, session=None) -> None:
         if not works or self.viewer is not None:
             return
-        self.viewer = ImageViewer(works, index, self, self)
+        self.viewer = ImageViewer(works, index, self, self, session=session)
         self.viewer.closed.connect(self.on_viewer_closed)
         self.viewer.work_changed.connect(self.on_viewer_work_changed)
         self.viewer.show()
@@ -3357,7 +3406,33 @@ class MainWindow(QMainWindow):
         self.viewer.activateWindow()
 
     def on_viewer_closed(self) -> None:
+        if self._infinite_session is not None:
+            self._infinite_session.save()
+            self._infinite_session = None
         self.viewer = None
+
+    # ---------------------------------------------------------------- 无限随机播放
+
+    def _infinite_source_works(self) -> list[Work]:
+        return list(self.library_works or [])
+
+    def open_infinite_random(self) -> None:
+        if self.viewer is not None:
+            self.viewer.raise_()
+            self.viewer.activateWindow()
+            return
+        works = self._infinite_source_works()
+        if not works:
+            QMessageBox.information(self, "无限随机播放", "图库还没有可用的作品。")
+            return
+        session = InfiniteRandomSession(works, INFINITE_RANDOM_FILE)
+        if not session.has_works():
+            QMessageBox.information(self, "无限随机播放", "图库还没有可用的作品。")
+            return
+        self._infinite_session = session
+        self.open_viewer_for([session.current_work()], 0, session=session)
+        if self.viewer is not None:
+            self.viewer.start_autoplay()
 
     def on_viewer_work_changed(self, work: Work) -> None:
         item = self._item_by_key.get(work.key)
@@ -3390,6 +3465,8 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(self)
         info_action = menu.addAction("查看作品信息")
+        all_xp = bool(works) and all(self.is_work_xp(work) for work in works)
+        xp_action = menu.addAction("取消符合XP" if all_xp else "符合XP")
         copy_info_row = QWidgetAction(menu)
         copy_row = QWidget()
         copy_row.setMinimumWidth(300)
@@ -3433,6 +3510,13 @@ class MainWindow(QMainWindow):
         action = menu.exec(global_pos)
         if action == info_action:
             WorkInfoDialog(clicked_work, self).exec()
+        elif action == xp_action:
+            _ok, message = self.set_works_xp(works, not all_xp)
+            self.status_label.setText(message)
+            if not all_xp and self.mode == "xp" and self.viewer is not None:
+                self.viewer.close()
+            elif self.viewer is not None:
+                self.viewer.update_favorite_buttons()
         elif action == copy_both_action:
             self._copy_info_and_works(works, clicked_work)
         elif action == copy_work_action:
@@ -3743,11 +3827,18 @@ class MainWindow(QMainWindow):
         keys = {str(work.folder) for work in works}
         self.works[:] = [work for work in self.works if str(work.folder) not in keys]
         self.filtered[:] = [work for work in self.filtered if str(work.folder) not in keys]
+        removed_identities = {work_identity(work) for work in works}
+        if removed_identities & self.xp_keys:
+            self.xp_keys -= removed_identities
+            save_xp_keys(self.xp_keys)
+            self.xp_works = None
         if self.mode == "favorites":
             for work in works:
                 self.favorites_index.pop(work.rel, None)
             apply_favorite_state(self.library_works, self.favorites_index)
             self.favorites_works = self.works
+        elif self.mode == "xp":
+            self.xp_works = list(self.works)
         if self.viewer is not None:
             self.viewer.close()
         self.reload_grid()
@@ -3759,6 +3850,55 @@ class MainWindow(QMainWindow):
 
     def is_favorites_view(self) -> bool:
         return self.mode == "favorites"
+
+    # ---------------------------------------------------------------- XP 图库接口
+
+    def is_xp_view(self) -> bool:
+        return self.mode == "xp"
+
+    def _xp_source_works(self) -> list[Work]:
+        return [
+            work for work in (self.library_works or [])
+            if work_identity(work) in self.xp_keys
+        ]
+
+    def is_work_xp(self, work: Work) -> bool:
+        return work_identity(work) in self.xp_keys
+
+    def _set_xp_keys(self, works: list[Work], marked: bool) -> int:
+        changed = 0
+        for work in works:
+            identity = work_identity(work)
+            if marked:
+                if identity not in self.xp_keys:
+                    self.xp_keys.add(identity)
+                    changed += 1
+            elif identity in self.xp_keys:
+                self.xp_keys.discard(identity)
+                changed += 1
+        if changed:
+            save_xp_keys(self.xp_keys)
+            self.xp_works = None
+            if self.mode == "xp":
+                self.set_source(self._xp_source_works())
+            self.update_status()
+        return changed
+
+    def set_work_xp(self, work: Work, marked: bool) -> tuple[bool, str]:
+        changed = self._set_xp_keys([work], marked)
+        if not changed:
+            return True, "这个作品已经标记为符合XP" if marked else "这个作品还没有标记符合XP"
+        return True, "已标记为符合XP" if marked else "已取消符合XP"
+
+    def set_works_xp(self, works: list[Work], marked: bool) -> tuple[bool, str]:
+        changed = self._set_xp_keys(works, marked)
+        if not changed:
+            message = "所选作品已经标记为符合XP" if marked else "所选作品还没有标记符合XP"
+            return True, message
+        message = (
+            "已标记 %d 个作品为符合XP" if marked else "已取消 %d 个作品的符合XP"
+        ) % changed
+        return True, message
 
     def binding_map(self) -> dict[str, list[str]]:
         mapping: dict[str, list[str]] = {}
@@ -3948,7 +4088,12 @@ class MainWindow(QMainWindow):
 
     def update_status(self) -> None:
         favorites = self.config.favorites_root or "未设置"
-        source = "收藏库" if self.mode == "favorites" else "图库"
+        if self.mode == "favorites":
+            source = "收藏库"
+        elif self.mode == "xp":
+            source = "XP图库"
+        else:
+            source = "图库"
         works = len(self.works)
         images = sum(work.count for work in self.works)
         self.status_label.setText(

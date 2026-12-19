@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -24,6 +25,10 @@ INDEX_VERSION = 1
 CACHE_DIR = CONFIG_DIR / "cache"
 THUMB_DIR = CACHE_DIR / "thumbs"
 POSTER_DIR = CACHE_DIR / "posters"
+XP_FILE = CONFIG_DIR / "xp_works.json"
+INFINITE_RANDOM_FILE = CONFIG_DIR / "infinite_random.json"
+XP_VERSION = 1
+INFINITE_RANDOM_VERSION = 1
 
 MARKER_NAME = ".pixiv.json"
 VIDEO_NAME = "ugoira.mp4"
@@ -786,3 +791,171 @@ class ThumbTask(QRunnable):
         except Exception:
             image = placeholder_image()
         self.signals.done.emit(self.key, image)
+
+
+# ---------------------------------------------------------------- XP 图库与无限随机
+
+
+def work_identity(work: Work) -> str:
+    """作品稳定标识：优先作品 ID，其次相对路径（收藏库副本保持相同 rel）。"""
+    if work.work_id:
+        return "id:%s" % work.work_id
+    return "rel:%s" % work.rel
+
+
+def load_xp_keys(path: Path | None = None) -> set[str]:
+    target = Path(path) if path else XP_FILE
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(data, dict) or int(data.get("version") or 0) != XP_VERSION:
+        return set()
+    values = data.get("works")
+    if not isinstance(values, list):
+        return set()
+    return {str(item) for item in values if str(item).strip()}
+
+
+def save_xp_keys(keys: set[str], path: Path | None = None) -> None:
+    target = Path(path) if path else XP_FILE
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": XP_VERSION,
+            "works": sorted(str(item) for item in keys if str(item).strip()),
+        }
+        tmp = target.with_name(target.name + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError:
+        pass
+
+
+class InfiniteRandomSession:
+    """无限随机播放队列：每轮把所有作品无重复地随机播放一遍后再进入下一轮。"""
+
+    def __init__(
+        self,
+        works: list[Work],
+        state_file: Path | None = None,
+        rng=None,
+    ):
+        self.state_file = Path(state_file) if state_file else INFINITE_RANDOM_FILE
+        self._works: dict[str, Work] = {}
+        for work in works:
+            if not work.media:
+                continue
+            # 无限随机按文件夹路径区分作品：同一作品 ID 可能存在多个日期文件夹。
+            key = work.key
+            if key not in self._works:
+                self._works[key] = work
+        self._rng = rng or random.SystemRandom()
+        self.remaining: list[str] = []
+        self.current_key = ""
+        self.round = 0
+        self._history: list[str] = []
+        self._load()
+        self._reconcile()
+
+    def has_works(self) -> bool:
+        return bool(self._works)
+
+    def current_work(self) -> Work | None:
+        return self._works.get(self.current_key)
+
+    def remaining_count(self) -> int:
+        return len(self.remaining)
+
+    def _shuffle(self, keys: list[str]) -> list[str]:
+        values = list(keys)
+        if len(values) > 1:
+            self._rng.shuffle(values)
+        return values
+
+    def _load(self) -> None:
+        try:
+            data = json.loads(self.state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        if int(data.get("version") or 0) != INFINITE_RANDOM_VERSION:
+            return
+        try:
+            self.round = max(0, int(data.get("round") or 0))
+        except (TypeError, ValueError):
+            self.round = 0
+        current = data.get("current")
+        self.current_key = str(current) if isinstance(current, str) and current in self._works else ""
+        raw_remaining = data.get("remaining")
+        if isinstance(raw_remaining, list):
+            seen: set[str] = set()
+            remaining: list[str] = []
+            for item in raw_remaining:
+                key = str(item)
+                if key in self._works and key != self.current_key and key not in seen:
+                    seen.add(key)
+                    remaining.append(key)
+            self.remaining = remaining
+
+    def _reconcile(self) -> None:
+        if not self._works:
+            self.current_key = ""
+            self.remaining = []
+            return
+        if self.current_key not in self._works:
+            self.current_key = ""
+        if not self.current_key:
+            if self.remaining:
+                self.current_key = self.remaining.pop(0)
+            else:
+                self._begin_round("")
+        self.save()
+
+    def _begin_round(self, previous: str) -> None:
+        order = self._shuffle(list(self._works))
+        if len(order) > 1 and order and order[0] == previous:
+            swap_index = self._rng.randrange(1, len(order))
+            order[0], order[swap_index] = order[swap_index], order[0]
+        if not order:
+            self.current_key = ""
+            self.remaining = []
+            return
+        self.current_key = order[0]
+        self.remaining = order[1:]
+        self.round = max(1, self.round + 1)
+
+    def next_work(self) -> Work | None:
+        if not self._works:
+            return None
+        if self.current_key:
+            self._history.append(self.current_key)
+        if not self.remaining:
+            self._begin_round(self.current_key)
+        else:
+            self.current_key = self.remaining.pop(0)
+        self.save()
+        return self.current_work()
+
+    def previous_work(self) -> Work | None:
+        if not self._history:
+            return None
+        self.current_key = self._history.pop()
+        self.save()
+        return self.current_work()
+
+    def save(self) -> None:
+        try:
+            self.state_file.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "version": INFINITE_RANDOM_VERSION,
+                "round": int(self.round),
+                "current": self.current_key,
+                "remaining": list(self.remaining),
+            }
+            tmp = self.state_file.with_name(self.state_file.name + ".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.state_file)
+        except OSError:
+            pass

@@ -574,13 +574,18 @@ class ImageViewer(QWidget):
     closed = Signal()
     work_changed = Signal(object)
 
-    def __init__(self, works: list[Work], work_index: int, controller, parent=None):
+    def __init__(self, works: list[Work], work_index: int, controller, parent=None, session=None):
         super().__init__(
             parent,
             Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint,
         )
-        self.works = works
-        self.work_index = max(0, min(work_index, len(works) - 1))
+        self.infinite_session = session
+        self.works = list(works) if works else []
+        if session is not None:
+            current = session.current_work()
+            if current is not None:
+                self.works = [current]
+        self.work_index = max(0, min(work_index, len(self.works) - 1)) if self.works else 0
         self.media_index = 0
         self.controller = controller
         self.immersive = False
@@ -631,12 +636,13 @@ class ImageViewer(QWidget):
 
         self.work_fav_btn = self._tool_button("♡ 作品", "收藏/取消收藏作品（F）")
         self.image_fav_btn = self._tool_button("☆ 本图", "收藏/取消收藏当前图片（G）")
+        self.xp_btn = self._tool_button("✧ XP", "标记/取消符合XP")
         self.reset_btn = self._tool_button("还原", "还原为默认缩放（R）")
         self.options_btn = self._tool_button("选项", "查看器细节选项")
         self.autoplay_btn = self._tool_button("自动播放", "开始/暂停自动播放（J）")
         self.immersive_btn = self._tool_button("沉浸", "沉浸模式（F12）")
         for button in (
-            self.work_fav_btn, self.image_fav_btn, self.reset_btn,
+            self.work_fav_btn, self.image_fav_btn, self.xp_btn, self.reset_btn,
             self.options_btn, self.autoplay_btn, self.immersive_btn,
         ):
             top_layout.addWidget(button)
@@ -648,6 +654,7 @@ class ImageViewer(QWidget):
             top_layout.addWidget(button)
         self.work_fav_btn.clicked.connect(self.toggle_favorite_work)
         self.image_fav_btn.clicked.connect(self.toggle_favorite_image)
+        self.xp_btn.clicked.connect(self.toggle_xp_work)
         self.reset_btn.clicked.connect(self.reset_zoom)
         self.options_btn.clicked.connect(self.open_options)
         self.autoplay_btn.clicked.connect(self.toggle_autoplay)
@@ -716,6 +723,10 @@ class ImageViewer(QWidget):
         return button
 
     def current_work(self) -> Work:
+        if self.infinite_session is not None:
+            work = self.infinite_session.current_work()
+            if work is not None:
+                return work
         return self.works[self.work_index]
 
     def current_media(self) -> Media:
@@ -723,6 +734,15 @@ class ImageViewer(QWidget):
         return work.media[self.media_index]
 
     def show_work(self, work_index: int, media_index: int = 0) -> None:
+        if self.infinite_session is not None:
+            work = self.infinite_session.current_work()
+            if work is None or not work.media:
+                self.close()
+                return
+            self.media_index = 0
+            self.load_media()
+            self.work_changed.emit(work)
+            return
         if not self.works:
             self.close()
             return
@@ -782,6 +802,10 @@ class ImageViewer(QWidget):
         self.work_fav_btn.setStyleSheet("color: #ff7b8a;" if work_fav else "")
         self.image_fav_btn.setText("★ 本图" if image_fav else "☆ 本图")
         self.image_fav_btn.setStyleSheet("color: #ffd166;" if image_fav else "")
+        xp_check = getattr(self.controller, "is_work_xp", None)
+        xp_marked = bool(xp_check(work)) if callable(xp_check) else False
+        self.xp_btn.setText("✦ XP" if xp_marked else "✧ XP")
+        self.xp_btn.setStyleSheet("color: #7dd3fc;" if xp_marked else "")
 
     # ---------------------------------------------------------------- 翻页
 
@@ -801,6 +825,18 @@ class ImageViewer(QWidget):
             return True
         if not allow_cross:
             return False
+        if self.infinite_session is not None:
+            target_work = (
+                self.infinite_session.next_work()
+                if delta > 0
+                else self.infinite_session.previous_work()
+            )
+            if target_work is None:
+                return False
+            self.media_index = 0 if delta > 0 else max(0, len(target_work.media) - 1)
+            self.load_media()
+            self.work_changed.emit(target_work)
+            return True
         if delta > 0 and self.work_index + 1 < len(self.works):
             self.work_index += 1
             self.media_index = 0
@@ -816,6 +852,18 @@ class ImageViewer(QWidget):
         return False
 
     def step_work(self, delta: int) -> None:
+        if self.infinite_session is not None:
+            target_work = (
+                self.infinite_session.next_work()
+                if delta > 0
+                else self.infinite_session.previous_work()
+            )
+            if target_work is None:
+                return
+            self.media_index = 0
+            self.load_media()
+            self.work_changed.emit(target_work)
+            return
         target = self.work_index + delta
         if target < 0 or target >= len(self.works):
             return
@@ -973,7 +1021,13 @@ class ImageViewer(QWidget):
         self.autoplay_timer.start(int(interval * 1000))
         self.autoplay_btn.setText("暂停播放")
         self.autoplay_btn.setToolTip("暂停自动播放")
-        self.show_toast("自动播放：每 %.1f 秒切换" % interval)
+        if self.infinite_session is not None:
+            self.show_toast(
+                "无限随机播放：第 %d 轮 · 剩余 %d 个 · 每 %.1f 秒切换"
+                % (self.infinite_session.round, self.infinite_session.remaining_count(), interval)
+            )
+        else:
+            self.show_toast("自动播放：每 %.1f 秒切换" % interval)
 
     def stop_autoplay(self, notify: bool = False) -> None:
         self.autoplay_timer.stop()
@@ -984,6 +1038,10 @@ class ImageViewer(QWidget):
             self.show_toast("已暂停自动播放")
 
     def _autoplay_tick(self) -> None:
+        if self.infinite_session is not None:
+            if not self._advance(1):
+                self.stop_autoplay()
+            return
         config = getattr(self.controller, "config", None)
         order = str(getattr(config, "view_play_order", "sequential"))
         if order == "random":
@@ -1137,6 +1195,17 @@ class ImageViewer(QWidget):
         else:
             self.favorite_work_only()
 
+    def toggle_xp_work(self) -> None:
+        work = self.current_work()
+        marked = self.controller.is_work_xp(work)
+        ok, message = self.controller.set_work_xp(work, not marked)
+        self.show_toast(message)
+        if not ok:
+            return
+        self.update_favorite_buttons()
+        if marked and self.controller.is_xp_view():
+            self.close()
+
     def toggle_favorite_image(self) -> None:
         work = self.current_work()
         media = self.current_media()
@@ -1188,6 +1257,8 @@ class ImageViewer(QWidget):
             return
         work = self.current_work()
         self.controller.show_work_context_menu([work], work, global_pos)
+        if self.infinite_session is not None:
+            return
         if work.folder.exists():
             return
         index = self.work_index
