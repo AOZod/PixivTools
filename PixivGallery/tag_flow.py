@@ -1,4 +1,4 @@
-"""自适应 Tag 气泡列表：单行完整显示、按宽度自动换行。"""
+"""自适应 Tag 分组气泡：按原作品折叠、角色合并、单行完整显示。"""
 
 from __future__ import annotations
 
@@ -7,8 +7,6 @@ from dataclasses import dataclass, field
 from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
-
-from tag_taxonomy import display_tag
 
 FONT = "Microsoft YaHei UI"
 
@@ -22,17 +20,28 @@ OTHER_CHIP_COLORS = ["#7a8699", "#6b7f3a", "#3f8f8f", "#8a7a6b"]
 
 @dataclass
 class TagEntry:
-    tag: str
+    key: str
+    label: str
     count: int
     section: str
     group: str
-    text: str
+    tags: list[str] = field(default_factory=list)
+    members: list[tuple[str, int]] = field(default_factory=list)
+    all_members: bool = False
     checked: bool = False
     disabled: bool = False
     hidden: bool = False
     hover: bool = False
     color: str = ""
     rect: QRect = field(default_factory=QRect)
+
+    @property
+    def tag(self) -> str:
+        return self.key
+
+    @property
+    def text(self) -> str:
+        return self.label
 
     def setHidden(self, hidden: bool) -> None:  # noqa: N802 - 兼容 Qt 命名
         self.hidden = bool(hidden)
@@ -55,7 +64,17 @@ class TagEntry:
             self.checked = False
 
     def tooltip(self) -> str:
-        return "%s · %d 个作品\n左键选择，右键禁用/恢复" % (self.tag, self.count)
+        if self.all_members:
+            return "%s · 共 %d 个作品\n点击筛选该作品全部内容；点左侧三角展开角色" % (
+                self.label,
+                self.count,
+            )
+        aliases = " · 已合并 %d 个同义 Tag" % len(self.tags) if len(self.tags) > 1 else ""
+        return "%s · %d 个作品%s\n左键选择，右键禁用/恢复" % (
+            self.label,
+            self.count,
+            aliases,
+        )
 
 
 class TagFlowCanvas(QWidget):
@@ -68,9 +87,14 @@ class TagFlowCanvas(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.entries: dict[str, TagEntry] = {}
         self.sections: list[dict] = []
+        self._section_index: dict[str, list[TagEntry]] = {}
+        self.collapsed: set[str] = set()
+        self.query = ""
+        self._known_sections: set[str] = set()
         self._draw_items: list[tuple] = []
         self._hit_entries: list[TagEntry] = []
-        self._hover_tag = ""
+        self._header_hits: list[dict] = []
+        self._hover_key = ""
         self._last_width = -1
         self._relayouting = False
         self._chip_font = QFont(FONT, 9)
@@ -80,36 +104,57 @@ class TagFlowCanvas(QWidget):
         self._sub_font = QFont(FONT, 8)
         self._count_font = QFont(FONT, 8)
 
+    # ---------------------------------------------------------------- 数据
+
     def set_sections(self, sections: list[dict]) -> None:
         self.sections = sections or []
         self.entries = {}
+        self._section_index = {}
+        titles: set[str] = set()
         for section in self.sections:
             title = str(section.get("title") or "")
+            titles.add(title)
+            bucket = self._section_index.setdefault(title, [])
             for group in section.get("groups") or []:
-                group_title = str(group.get("title") or "")
-                for tag, count in group.get("tags") or []:
-                    tag = str(tag)
-                    entry = TagEntry(
-                        tag=tag,
-                        count=int(count),
-                        section=title,
-                        group=group_title,
-                        text="#" + display_tag(tag),
-                    )
-                    entry.color = self._chip_color(tag, title)
-                    self.entries[tag] = entry
+                key = str(group.get("key") or group.get("label") or "")
+                if not key:
+                    continue
+                entry = TagEntry(
+                    key=key,
+                    label=str(group.get("label") or key),
+                    count=int(group.get("count") or 0),
+                    section=title,
+                    group=str(group.get("title") or ""),
+                    tags=[str(tag) for tag in group.get("tags") or []],
+                    members=list(group.get("members") or []),
+                    all_members=bool(group.get("all")),
+                )
+                entry.color = self._chip_color(key, title)
+                self.entries[key] = entry
+                bucket.append(entry)
+        self.collapsed &= titles
+        self.collapsed |= titles - self._known_sections
+        self._known_sections = titles
         self._last_width = -1
         self.relayout()
 
+    def set_query(self, query: str, refresh: bool = True) -> None:
+        query = str(query or "")
+        if query == self.query:
+            return
+        self.query = query
+        if refresh:
+            self.relayout()
+
     @staticmethod
-    def _chip_color(tag: str, section: str) -> str:
+    def _chip_color(key: str, section: str) -> str:
         if section == "R18":
             palette = R18_CHIP_COLORS
         elif section == "其他":
             palette = OTHER_CHIP_COLORS
         else:
             palette = CHIP_COLORS
-        return palette[sum(ord(char) for char in tag) % len(palette)]
+        return palette[sum(ord(char) for char in key) % len(palette)]
 
     def reset_states(self) -> None:
         for entry in self.entries.values():
@@ -117,16 +162,32 @@ class TagFlowCanvas(QWidget):
             entry.disabled = False
         self.update()
 
+    def _section_entries(self, title: str) -> list[TagEntry]:
+        return [
+            entry
+            for entry in self._section_index.get(title, [])
+            if not entry.hidden
+        ]
+
+    def _section_expanded(self, title: str) -> bool:
+        if self.query.strip():
+            return bool(self._section_entries(title))
+        return title not in self.collapsed
+
+    # ---------------------------------------------------------------- 布局
+
     def relayout(self) -> None:
         if self._relayouting:
             return
         self._relayouting = True
         try:
+            for entry in self.entries.values():
+                entry.rect = QRect()
             width = max(320, self.width())
             margin = 10
             content_width = max(120, width - margin * 2)
             chip_height = max(26, self._chip_metrics.height() + 9)
-            header_height = 28
+            header_height = 30
             sub_height = 20
             gap_x = 6
             gap_y = 7
@@ -134,56 +195,110 @@ class TagFlowCanvas(QWidget):
             longest = 0
             draw_items: list[tuple] = []
             hits: list[TagEntry] = []
+            header_hits: list[dict] = []
 
             for section in self.sections:
                 title = str(section.get("title") or "")
-                groups = section.get("groups") or []
-                visible_groups = []
-                for group in groups:
-                    visible = [
-                        entry
-                        for entry in self.entries.values()
-                        if entry.section == title
-                        and entry.group == str(group.get("title") or "")
-                        and not entry.hidden
-                    ]
-                    if visible:
-                        visible_groups.append((group, visible))
-                if not visible_groups:
+                entries = self._section_entries(title)
+                if not entries:
                     continue
-
-                draw_items.append(
-                    ("header", title, int(section.get("total") or 0), QRect(margin, y, content_width, header_height))
+                all_entry = self.entries.get(str(section.get("all_key") or ""))
+                if all_entry is not None and all_entry.hidden:
+                    all_entry = None
+                expanded = self._section_expanded(title)
+                header_rect = QRect(margin, y, content_width, header_height)
+                tri_rect = QRect(margin + 2, y + (header_height - 18) // 2, 18, 18)
+                pill_rect = QRect()
+                if all_entry is not None:
+                    pill_width = min(
+                        content_width - 30,
+                        self._chip_metrics.horizontalAdvance(all_entry.label) + 28,
+                    )
+                    pill_rect = QRect(
+                        margin + 22,
+                        y + (header_height - chip_height) // 2,
+                        max(40, pill_width),
+                        chip_height,
+                    )
+                    all_entry.rect = pill_rect
+                    longest = max(longest, pill_rect.width() + 22)
+                draw_items.append(("header", section, header_rect, tri_rect, pill_rect, all_entry))
+                header_hits.append(
+                    {
+                        "title": title,
+                        "rect": header_rect,
+                        "pill": pill_rect,
+                        "entry": all_entry,
+                    }
                 )
-                y += header_height + 2
-                for group, visible in visible_groups:
-                    group_title = str(group.get("title") or "")
-                    if group_title and group_title != title:
-                        draw_items.append(
-                            ("subheader", group_title, QRect(margin, y, content_width, sub_height))
-                        )
-                        y += sub_height + 2
-                    x = margin
-                    for entry in visible:
-                        chip_width = self._chip_metrics.horizontalAdvance(entry.text) + 26
-                        longest = max(longest, chip_width)
-                        if x > margin and x + chip_width > margin + content_width:
+                y += header_height
+
+                if expanded:
+                    children = [entry for entry in entries if entry is not all_entry]
+                    if section.get("kind") == "source":
+                        if children:
+                            draw_items.append(
+                                ("subheader", "角色 · %d 个选项" % len(children),
+                                 QRect(margin + 4, y, content_width, sub_height))
+                            )
+                            y += sub_height + 2
                             x = margin
+                            for entry in children:
+                                x, y = self._place_chip(
+                                    entry, x, y, margin, content_width,
+                                    chip_height, gap_x, gap_y, draw_items, hits,
+                                )
+                                longest = max(longest, entry.rect.width())
                             y += chip_height + gap_y
-                        entry.rect = QRect(x, y, chip_width, chip_height)
-                        draw_items.append(("chip", entry))
-                        hits.append(entry)
-                        x += chip_width + gap_x
-                    y += chip_height + gap_y
-                y += 6
+                    else:
+                        order: list[str] = []
+                        buckets: dict[str, list[TagEntry]] = {}
+                        for entry in children:
+                            if entry.group not in buckets:
+                                buckets[entry.group] = []
+                                order.append(entry.group)
+                            buckets[entry.group].append(entry)
+                        for group_title in order:
+                            if group_title and group_title != title:
+                                draw_items.append(
+                                    ("subheader", group_title,
+                                     QRect(margin + 4, y, content_width, sub_height))
+                                )
+                                y += sub_height + 2
+                            x = margin
+                            for entry in buckets[group_title]:
+                                x, y = self._place_chip(
+                                    entry, x, y, margin, content_width,
+                                    chip_height, gap_x, gap_y, draw_items, hits,
+                                )
+                                longest = max(longest, entry.rect.width())
+                            y += chip_height + gap_y
+                    y += 6
+                else:
+                    y += 2
 
             self._draw_items = draw_items
             self._hit_entries = hits
+            self._header_hits = header_hits
             self.setMinimumWidth(max(1, longest + margin * 2))
             self.setMinimumHeight(max(40, y + margin))
             self.update()
         finally:
             self._relayouting = False
+
+    def _place_chip(
+        self, entry: TagEntry, x: int, y: int, margin: int, content_width: int,
+        chip_height: int, gap_x: int, gap_y: int,
+        draw_items: list[tuple], hits: list[TagEntry],
+    ) -> tuple[int, int]:
+        chip_width = self._chip_metrics.horizontalAdvance(entry.label) + 26
+        if x > margin and x + chip_width > margin + content_width:
+            x = margin
+            y += chip_height + gap_y
+        entry.rect = QRect(x, y, chip_width, chip_height)
+        draw_items.append(("chip", entry))
+        hits.append(entry)
+        return x + chip_width + gap_x, y
 
     def sizeHint(self) -> QSize:
         return QSize(600, max(120, self.minimumHeight()))
@@ -193,6 +308,8 @@ class TagFlowCanvas(QWidget):
         if event.size().width() != self._last_width:
             self._last_width = event.size().width()
             self.relayout()
+
+    # ---------------------------------------------------------------- 绘制
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -206,64 +323,77 @@ class TagFlowCanvas(QWidget):
         for item in self._draw_items:
             kind = item[0]
             if kind == "header":
-                _kind, title, total, rect = item
+                _kind, section, rect, tri_rect, pill_rect, all_entry = item
                 if not rect.intersects(clip):
                     continue
-                painter.setFont(self._header_font)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(colors.get(title, "#4f7cff")))
-                painter.drawRoundedRect(rect.x(), rect.center().y() - 4, 4, 8, 2, 2)
-                painter.setPen(QPen(QColor("#1f2329")))
+                title = str(section.get("title") or "")
+                expanded = self._section_expanded(title)
+                painter.setFont(self._sub_font)
+                painter.setPen(QPen(QColor("#8a93a0")))
                 painter.drawText(
-                    rect.adjusted(10, 0, 0, 0),
-                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                    title,
+                    tri_rect,
+                    Qt.AlignmentFlag.AlignCenter,
+                    "▾" if expanded else "▸",
                 )
-                if total:
-                    painter.setFont(self._count_font)
-                    painter.setPen(QPen(QColor("#9aa2ad")))
+                painter.setFont(self._header_font)
+                if all_entry is not None and pill_rect.isValid():
+                    self._paint_chip(painter, all_entry, pill_rect, colors)
+                else:
+                    painter.setPen(QPen(QColor("#1f2329")))
                     painter.drawText(
-                        rect,
-                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
-                        "%d 个作品" % total,
+                        rect.adjusted(24, 0, -110, 0),
+                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                        title,
                     )
+                painter.setFont(self._count_font)
+                painter.setPen(QPen(QColor("#9aa2ad")))
+                painter.drawText(
+                    rect.adjusted(0, 0, -8, 0),
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                    "%d 个作品" % int(section.get("total") or 0),
+                )
             elif kind == "subheader":
                 _kind, title, rect = item
                 if not rect.intersects(clip):
                     continue
                 painter.setFont(self._sub_font)
                 painter.setPen(QPen(QColor("#6b7280")))
-                painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, title)
+                painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter, title)
             else:
                 entry: TagEntry = item[1]
                 if not entry.rect.intersects(clip):
                     continue
-                if entry.disabled:
-                    background = QColor("#e9edf2")
-                elif entry.checked:
-                    background = QColor("#2f6bff")
-                else:
-                    background = QColor(entry.color or colors.get(entry.section, "#4f7cff"))
-                    if entry.hover:
-                        background = background.lighter(108)
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(background)
-                painter.drawRoundedRect(entry.rect, 6, 6)
-                if entry.checked:
-                    painter.setPen(QPen(QColor("#ffffff"), 1))
-                    painter.setBrush(Qt.BrushStyle.NoBrush)
-                    painter.drawRoundedRect(entry.rect.adjusted(1, 1, -1, -1), 5, 5)
-                font = QFont(self._chip_font)
-                if entry.disabled:
-                    font.setStrikeOut(True)
-                painter.setFont(font)
-                painter.setPen(QPen(QColor("#9aa2ad" if entry.disabled else "#ffffff")))
-                painter.drawText(
-                    entry.rect.adjusted(12, 0, -12, 0),
-                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                    entry.text,
-                )
+                self._paint_chip(painter, entry, entry.rect, colors)
         painter.end()
+
+    def _paint_chip(self, painter, entry: TagEntry, rect: QRect, colors: dict) -> None:
+        if entry.disabled:
+            background = QColor("#e9edf2")
+        elif entry.checked:
+            background = QColor("#2f6bff")
+        else:
+            background = QColor(entry.color or colors.get(entry.section, "#4f7cff"))
+            if entry.hover:
+                background = background.lighter(108)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(background)
+        painter.drawRoundedRect(rect, 6, 6)
+        if entry.checked:
+            painter.setPen(QPen(QColor("#ffffff"), 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 5, 5)
+        font = QFont(self._chip_font)
+        if entry.disabled:
+            font.setStrikeOut(True)
+        painter.setFont(font)
+        painter.setPen(QPen(QColor("#9aa2ad" if entry.disabled else "#ffffff")))
+        painter.drawText(
+            rect.adjusted(13, 0, -13, 0),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            entry.label,
+        )
+
+    # ---------------------------------------------------------------- 交互
 
     def _entry_at(self, point):
         for entry in reversed(self._hit_entries):
@@ -271,20 +401,33 @@ class TagFlowCanvas(QWidget):
                 return entry
         return None
 
+    def _header_at(self, point):
+        for hit in self._header_hits:
+            pill = hit["pill"]
+            if hit["entry"] is not None and pill.isValid() and pill.contains(point):
+                return hit
+            if hit["rect"].contains(point):
+                return hit
+        return None
+
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
-        entry = self._entry_at(event.position().toPoint())
-        hover_tag = entry.tag if entry else ""
-        if hover_tag != self._hover_tag:
-            if self._hover_tag:
-                old = self.entries.get(self._hover_tag)
+        point = event.position().toPoint()
+        entry = self._entry_at(point)
+        hover_key = entry.key if entry else ""
+        if hover_key != self._hover_key:
+            if self._hover_key:
+                old = self.entries.get(self._hover_key)
                 if old:
                     old.hover = False
-            self._hover_tag = hover_tag
+            self._hover_key = hover_key
             if entry:
                 entry.hover = True
             self.update()
         if entry:
             self.setToolTip(entry.tooltip())
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif self._header_at(point):
+            self.setToolTip("点击标题筛选该作品；点左侧三角展开角色")
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
             self.setToolTip("")
@@ -292,31 +435,52 @@ class TagFlowCanvas(QWidget):
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
-        if self._hover_tag:
-            entry = self.entries.get(self._hover_tag)
+        if self._hover_key:
+            entry = self.entries.get(self._hover_key)
             if entry:
                 entry.hover = False
-            self._hover_tag = ""
+            self._hover_key = ""
             self.update()
         self.unsetCursor()
         super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
-        entry = self._entry_at(event.position().toPoint())
+        point = event.position().toPoint()
+        header = self._header_at(point)
+        if header is not None:
+            entry = header["entry"]
+            if entry is not None and header["pill"].contains(point):
+                if event.button() == Qt.MouseButton.RightButton:
+                    self.tag_right_clicked.emit(entry.key)
+                    return
+                if event.button() == Qt.MouseButton.LeftButton and not entry.disabled:
+                    entry.checked = not entry.checked
+                    self.relayout()
+                    self.tag_clicked.emit(entry.key, entry.checked)
+                    return
+            if event.button() == Qt.MouseButton.LeftButton:
+                title = header["title"]
+                if title in self.collapsed:
+                    self.collapsed.discard(title)
+                else:
+                    self.collapsed.add(title)
+                self.relayout()
+                return
+        entry = self._entry_at(point)
         if entry is not None:
             if event.button() == Qt.MouseButton.RightButton:
-                self.tag_right_clicked.emit(entry.tag)
+                self.tag_right_clicked.emit(entry.key)
                 return
             if event.button() == Qt.MouseButton.LeftButton and not entry.disabled:
                 entry.checked = not entry.checked
-                self.update()
-                self.tag_clicked.emit(entry.tag, entry.checked)
+                self.relayout()
+                self.tag_clicked.emit(entry.key, entry.checked)
                 return
         super().mousePressEvent(event)
 
 
 class TagFlowList(QWidget):
-    """对外的 Tag 气泡列表，兼容原先 tag_list 的常用接口。"""
+    """对外的 Tag 分组气泡列表。"""
 
     tag_clicked = Signal(str, bool)
     tag_right_clicked = Signal(str)
@@ -339,16 +503,19 @@ class TagFlowList(QWidget):
         self.canvas.tag_clicked.connect(self._relay_click)
         self.canvas.tag_right_clicked.connect(self._relay_right)
 
-    def _relay_click(self, tag: str, checked: bool) -> None:
+    def _relay_click(self, key: str, checked: bool) -> None:
         if not self.signalsBlocked():
-            self.tag_clicked.emit(tag, checked)
+            self.tag_clicked.emit(key, checked)
 
-    def _relay_right(self, tag: str) -> None:
+    def _relay_right(self, key: str) -> None:
         if not self.signalsBlocked():
-            self.tag_right_clicked.emit(tag)
+            self.tag_right_clicked.emit(key)
 
     def set_sections(self, sections: list[dict]) -> None:
         self.canvas.set_sections(sections)
+
+    def set_query(self, query: str, refresh: bool = True) -> None:
+        self.canvas.set_query(query, refresh)
 
     def items(self) -> dict[str, TagEntry]:
         return self.canvas.entries
@@ -375,4 +542,4 @@ class TagFlowList(QWidget):
             entry.checked = (
                 not entry.checked if checked is None else bool(checked)
             )
-        self.canvas.update()
+        self.canvas.relayout()

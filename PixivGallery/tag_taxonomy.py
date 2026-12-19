@@ -365,6 +365,68 @@ OTHER_TERMS: dict[str, str] = {
     "catfight": "猫斗", "ff": "最终幻想", "MOTHER": "地球冒险",
 }
 
+# ---------------------------------------------------------------- 其他分组规则
+# 每组 (小类, 合并后的显示名, 关键词)。关键词按顺序匹配，先命中先归类；
+# 英文/数字关键词按整词匹配，避免 "ai" 命中 "maid" 之类。
+OTHER_RULES: list[tuple[str, str, tuple[str, ...]]] = [
+    ("文字语言", "中文", (
+        "中文", "中国語", "chinese", "简体", "繁体", "簡体", "繁體", "简中", "繁中",
+    )),
+    ("文字语言", "英文", ("英語", "英文", "english")),
+    ("文字语言", "日文", ("日本語", "日文", "japanese")),
+    ("文字语言", "韩文", ("韓国語", "韩文", "korean", "한국")),
+    ("文字语言", "翻译", ("翻訳", "翻译", "translation", "translate", "字幕")),
+    ("文字语言", "台词", ("セリフ", "台詞", "台词", "会話", "对话", "monologue")),
+    ("文字语言", "文字", ("文字", "ロゴ", "typography", "text")),
+    ("AI", "AI生成", (
+        "ai", "ai生成", "aiイラスト", "novelai", "stable diffusion",
+        "midjourney", "ai-art",
+    )),
+    ("作品形式", "漫画", (
+        "漫画", "コミック", "comic", "manga", "同人誌", "同人志", "4コマ",
+    )),
+    ("作品形式", "插画", ("イラスト", "插画", "illustration")),
+    ("作品形式", "单图", ("一枚絵", "单图", "single")),
+    ("作品形式", "多图", ("複数枚", "多图", "multiple")),
+    ("作品形式", "动图", ("うごイラ", "动图", "gif", "アニメーション")),
+    ("分级", "R18", ("r-18", "r18", "成人向")),
+    ("原创与二创", "原创", ("オリジナル", "原创", "original")),
+    ("原创与二创", "同人二创", (
+        "fanart", "ファンアート", "二次創作", "二次创作", "版権", "同人",
+    )),
+    ("画面元素", "姿势", (
+        "ポーズ", "pose", "立ち姿", "座り", "寝そべり", "振り向き",
+    )),
+    ("画面元素", "服装", (
+        "服装", "コスチューム", "衣装", "制服", "水着", "私服", "着物",
+        "浴衣", "ドレス", "メイド", "ナース", "セーラー服", "体操服",
+        "軍服", "スーツ", "ニーソ", "コート",
+    )),
+    ("画面元素", "背景", (
+        "背景", "風景", "风景", "landscape", "scenery", "building",
+    )),
+    ("画面元素", "表情", (
+        "表情", "笑顔", "微笑", "照れ", "泣き", "涙", "怒り", "驚き",
+        "無表情", "expression", "smile",
+    )),
+    ("画面元素", "发型", (
+        "髪", "发型", "hair", "ツインテール", "ポニーテール", "ロングヘア",
+        "ショートヘア", "おさげ", "前髪",
+    )),
+    ("画面元素", "瞳色", ("瞳", "オッドアイ", "eyes", "eye color")),
+    ("风格技法", "线稿", ("線画", "线稿", "lineart", "line art", "ラフ", "下書き")),
+    ("风格技法", "上色", (
+        "カラー", "彩色", "上色", "厚塗り", "水彩", "油絵", "アニメ塗り",
+    )),
+    ("风格技法", "3DCG", ("3dcg", "3d")),
+    ("风格技法", "像素", ("ドット絵", "像素", "pixel")),
+]
+
+OTHER_SUBGROUP_ORDER = [
+    "作品形式", "AI", "分级", "原创与二创", "画面元素", "风格技法",
+    "文字语言", "长尾杂项",
+]
+
 # ---------------------------------------------------------------- 构建索引
 
 
@@ -531,18 +593,90 @@ def classify_tag(tag: str) -> tuple[str, str]:
     return "其他", "其他"
 
 
+def _match_key(norm_tag: str, key: str) -> bool:
+    key = key.casefold().strip()
+    if not key:
+        return False
+    if not key.isascii():
+        return key in norm_tag
+    start = 0
+    while True:
+        index = norm_tag.find(key, start)
+        if index < 0:
+            return False
+        before = norm_tag[index - 1] if index > 0 else " "
+        end = index + len(key)
+        after = norm_tag[end] if end < len(norm_tag) else " "
+        if not (before.isascii() and before.isalnum()) and not (
+            after.isascii() and after.isalnum()
+        ):
+            return True
+        start = index + 1
+
+
+def other_group_for(tag: str) -> tuple[str, str]:
+    """把「其他」Tag 归入小类与合并后的显示名。"""
+    norm_tag = _norm(tag)
+    for subgroup, label, keys in OTHER_RULES:
+        for key in keys:
+            if _match_key(norm_tag, key):
+                return subgroup, label
+    return "长尾杂项", display_tag(tag)
+
+
+def _group_key(section: str, subgroup: str, key_label: str) -> str:
+    return "%s\x1f%s\x1f%s" % (section, subgroup, key_label)
+
+
+def _character_label(tag: str) -> str:
+    entry = CHARACTERS.get(_norm(tag))
+    if entry:
+        return entry[1]
+    matched = _PAREN_RE.match(str(tag or "").strip())
+    if matched:
+        base = matched.group(1).strip()
+        if base:
+            base_entry = CHARACTERS.get(_norm(base))
+            if base_entry:
+                return base_entry[1]
+            return display_tag(base)
+    return display_tag(tag)
+
+
 def build_tag_sections(
     tag_counts: dict[str, int],
     inferred_sources: dict[str, str] | None = None,
+    work_tag_sets: list[set[str]] | None = None,
 ) -> list[dict]:
-    """把 Tag 计数整理成「原作品 → 作品/角色 + R18 + 其他」的分组。"""
+    """把 Tag 计数整理成合并后的分组。
+
+    每个分组只表示一个可选对象：原作品分组（含全部别名与角色）、单个角色、
+    R18 分组或「其他」小类中的合并分组。分组计数按作品集合求并集。
+    """
     inferred_sources = inferred_sources or {}
-    grouped: dict[str, dict[str, list[tuple[str, int]]]] = defaultdict(
-        lambda: {"作品": [], "角色": []}
-    )
-    r18: list[tuple[str, int]] = []
-    other: list[tuple[str, int]] = []
+    groups: dict[str, dict] = {}
+    tag_group: dict[str, str] = {}
+    tag_section: dict[str, str] = {}
+    works_tags: dict[str, list[str]] = defaultdict(list)
+
+    def bucket(section: str, subgroup: str, key_label: str, label: str) -> dict:
+        key = _group_key(section, subgroup, key_label)
+        item = groups.get(key)
+        if item is None:
+            item = {
+                "key": key,
+                "section": section,
+                "title": subgroup,
+                "label": label,
+                "tags": [],
+                "members": [],
+                "all": False,
+            }
+            groups[key] = item
+        return item
+
     for tag, count in tag_counts.items():
+        tag = str(tag)
         category, kind = classify_tag(tag)
         if (
             category == "其他"
@@ -551,53 +685,136 @@ def build_tag_sections(
         ):
             category, kind = inferred_sources[tag], "角色"
         if category == "R18":
-            r18.append((tag, count))
+            item = bucket("R18", "R18", _norm(tag), display_tag(tag))
         elif category == "其他":
-            other.append((tag, count))
+            subgroup, label = other_group_for(tag)
+            key_label = tag if subgroup == "长尾杂项" else label
+            item = bucket("其他", subgroup, key_label, label)
+        elif kind == "作品":
+            works_tags[category].append(tag)
+            tag_section[tag] = category
+            continue
         else:
-            grouped[category][kind].append((tag, count))
+            item = bucket(category, "角色", _character_label(tag), _character_label(tag))
+        item["tags"].append(tag)
+        item["members"].append((tag, int(count)))
+        tag_group[tag] = item["key"]
+        tag_section[tag] = item["section"]
 
-    def sort_items(items: list[tuple[str, int]]) -> list[tuple[str, int]]:
-        return sorted(items, key=lambda item: (-item[1], display_tag(item[0]).casefold()))
+    all_keys: dict[str, str] = {}
+    source_sections = set(works_tags)
+    source_sections.update(
+        item["section"]
+        for item in groups.values()
+        if item["section"] not in ("R18", "其他")
+    )
+    for section in source_sections:
+        key = _group_key(section, "作品", "全部")
+        tags = list(works_tags.get(section, []))
+        members = [(tag, int(tag_counts.get(tag, 0))) for tag in tags]
+        for item in list(groups.values()):
+            if item["section"] == section:
+                tags.extend(item["tags"])
+                members.extend(item["members"])
+        groups[key] = {
+            "key": key,
+            "section": section,
+            "title": "作品",
+            "label": section,
+            "tags": tags,
+            "members": members,
+            "all": True,
+        }
+        all_keys[section] = key
+        for tag in works_tags.get(section, []):
+            tag_group[tag] = key
+            tag_section[tag] = section
+
+    key_counts = {key: 0 for key in groups}
+    section_counts: dict[str, int] = defaultdict(int)
+    section_titles = {item["section"] for item in groups.values()}
+    if work_tag_sets:
+        for tags in work_tag_sets:
+            seen_keys: set[str] = set()
+            seen_sections: set[str] = set()
+            for tag in tags:
+                key = tag_group.get(tag)
+                if key:
+                    seen_keys.add(key)
+                    seen_sections.add(groups[key]["section"])
+            for key in seen_keys:
+                key_counts[key] += 1
+            for section in seen_sections:
+                section_counts[section] += 1
+    else:
+        for key, item in groups.items():
+            key_counts[key] = sum(count for _tag, count in item["members"])
+        for section in section_titles:
+            total = 0
+            for key, item in groups.items():
+                if item["section"] != section:
+                    continue
+                if item["all"]:
+                    total = sum(count for _tag, count in item["members"])
+                    break
+                total += key_counts.get(key, 0)
+            section_counts[section] = total
+    for section, key in all_keys.items():
+        key_counts[key] = section_counts.get(section, key_counts.get(key, 0))
+
+    for key, item in groups.items():
+        item["count"] = int(key_counts.get(key, 0))
+        item["members"].sort(key=lambda pair: (-pair[1], pair[0].casefold()))
+        item["tags"] = list(dict.fromkeys(item["tags"]))
+
+    def group_order(item: dict) -> tuple:
+        if item["all"]:
+            return (0, -item["count"], "")
+        if item["section"] == "其他":
+            subgroup = item["title"]
+            index = (
+                OTHER_SUBGROUP_ORDER.index(subgroup)
+                if subgroup in OTHER_SUBGROUP_ORDER
+                else len(OTHER_SUBGROUP_ORDER)
+            )
+            return (index, -item["count"], item["label"].casefold())
+        return (1, -item["count"], item["label"].casefold())
+
+    def sort_groups(items: list[dict]) -> list[dict]:
+        if items and items[0]["section"] == "其他":
+            return sorted(items, key=group_order)
+        return sorted(items, key=lambda item: (0 if item["all"] else 1, -item["count"], item["label"].casefold()))
 
     sections: list[dict] = []
-    source_entries = []
-    for source, groups in grouped.items():
-        total = sum(count for items in groups.values() for _tag, count in items)
+    sources = [title for title in section_titles if title not in ("R18", "其他")]
+    sources.sort(key=lambda title: (-section_counts.get(title, 0), title))
+    for index, source in enumerate(sources):
+        items = [item for item in groups.values() if item["section"] == source]
+        total = section_counts.get(source, 0)
         if total <= 0:
             continue
-        source_entries.append((total, source, groups))
-    source_entries.sort(key=lambda item: (-item[0], item[1]))
-    for index, (total, source, groups) in enumerate(source_entries):
-        section_groups = []
-        if groups["作品"]:
-            section_groups.append({"title": "作品", "tags": sort_items(groups["作品"])})
-        if groups["角色"]:
-            section_groups.append({"title": "角色", "tags": sort_items(groups["角色"])})
         sections.append(
             {
                 "title": source,
+                "kind": "source",
                 "color": SOURCE_COLORS[index % len(SOURCE_COLORS)],
                 "total": total,
-                "groups": section_groups,
+                "all_key": all_keys.get(source, ""),
+                "groups": sort_groups(items),
             }
         )
-    if r18:
+    for title, color, kind in (("R18", R18_COLOR, "r18"), ("其他", OTHER_COLOR, "other")):
+        items = [item for item in groups.values() if item["section"] == title]
+        if not items:
+            continue
         sections.append(
             {
-                "title": "R18",
-                "color": R18_COLOR,
-                "total": sum(count for _tag, count in r18),
-                "groups": [{"title": "R18", "tags": sort_items(r18)}],
-            }
-        )
-    if other:
-        sections.append(
-            {
-                "title": "其他",
-                "color": OTHER_COLOR,
-                "total": sum(count for _tag, count in other),
-                "groups": [{"title": "其他", "tags": sort_items(other)}],
+                "title": title,
+                "kind": kind,
+                "color": color,
+                "total": section_counts.get(title, 0),
+                "all_key": "",
+                "groups": sort_groups(items),
             }
         )
     return sections
@@ -682,7 +899,8 @@ def export_tags_csv(
         title = str(section.get("title") or "")
         for group in section.get("groups") or []:
             group_title = str(group.get("title") or "")
-            for tag, _count in group.get("tags") or []:
+            for item in group.get("tags") or []:
+                tag = item[0] if isinstance(item, (list, tuple)) else item
                 section_map[str(tag)] = (title, group_title)
 
     rows = sorted(

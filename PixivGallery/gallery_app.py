@@ -117,7 +117,7 @@ from gallery_model import (
 )
 from gallery_viewer import ImageViewer
 import search_utils
-from tag_flow import TagFlowList
+from tag_flow import TagEntry, TagFlowList
 from tag_taxonomy import (
     apply_overrides,
     build_tag_sections,
@@ -140,7 +140,7 @@ TAG_OVERRIDES_FILE = CONFIG_DIR / "tag_overrides.json"
 DAILY_CARD_COUNT = 10
 DAILY_PICK_LIMIT = 5
 INFO_CARD_MAX_WORKS = 20
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 _CRASH_LOG_HANDLE = None
 _QT_MESSAGE_HANDLER = None
@@ -1894,12 +1894,12 @@ class MainWindow(QMainWindow):
         self.filtered: list[Work] = []
         self.favorites_index: dict[str, set[str]] = {}
         self.selected_authors: set[str] = set()
-        self.selected_tags: set[str] = set()
+        self.selected_groups: dict[str, list[str]] = {}
         self.disabled_tags: set[str] = set()
-        self.tag_match_all = False
+        self.tag_match_all = True
         self.filters_dirty = False
         self._author_items: dict[str, QListWidgetItem] = {}
-        self._tag_items: dict[str, QListWidgetItem] = {}
+        self._tag_items: dict[str, TagEntry] = {}
         self._tag_counts: dict[str, int] = {}
         self._tag_inferred: dict[str, str] = {}
         self._tag_sections: list[dict] = []
@@ -2222,19 +2222,19 @@ class MainWindow(QMainWindow):
             "QPushButton:pressed { color: #1f2329; }"
         )
         self.tag_toggle_btn.clicked.connect(self.toggle_tag_panel)
-        self.tag_toggle_btn.setToolTip("左键点击 Tag 选中；右键点击划去禁用，再次右键恢复")
+        self.tag_toggle_btn.setToolTip("点击原作品名称筛选该作品；点左侧三角展开角色；右键禁用分组")
         header.addWidget(self.tag_toggle_btn)
-        self.tag_selected_label = QLabel("未选择 Tag（全部）")
+        self.tag_selected_label = QLabel("未选择分组（全部）")
         self.tag_selected_label.setObjectName("Muted")
         header.addWidget(self.tag_selected_label)
         self.tag_search = QLineEdit()
-        self.tag_search.setPlaceholderText("搜索 Tag，例如：风景 / fengjing / fj")
+        self.tag_search.setPlaceholderText("搜索原作品 / 角色，例如：明日方舟 / arknights")
         self.tag_search.textChanged.connect(lambda text: self._tag_search_timer.start())
         header.addWidget(self.tag_search, 1)
         header.addWidget(QLabel("匹配"))
         self.tag_mode_box = QComboBox()
-        self.tag_mode_box.addItem("满足任意一个", False)
         self.tag_mode_box.addItem("同时包含全部", True)
+        self.tag_mode_box.addItem("满足任意一个", False)
         self.tag_mode_box.currentIndexChanged.connect(self.on_tag_mode_changed)
         header.addWidget(self.tag_mode_box)
         self.tag_export_btn = QPushButton("导出 Tag")
@@ -2491,16 +2491,20 @@ class MainWindow(QMainWindow):
     def rebuild_categories(self) -> None:
         authors: dict[str, int] = {}
         tags: dict[str, int] = {}
+        work_tag_sets: list[set[str]] = []
         years: set[str] = set()
         blocked = self.config.blocked_tag_set
         for work in self.works:
             if blocked and blocked.intersection(work.tags):
                 continue
             authors[work.author] = authors.get(work.author, 0) + 1
+            work_tags: set[str] = set()
             for tag in work.tags:
                 if tag in blocked:
                     continue
                 tags[tag] = tags.get(tag, 0) + 1
+                work_tags.add(tag)
+            work_tag_sets.append(work_tags)
             if len(work.date) >= 4:
                 years.add(work.date[:4])
 
@@ -2520,7 +2524,7 @@ class MainWindow(QMainWindow):
 
         self.tag_list.clear()
         inferred = infer_tag_sources(self.works)
-        sections = build_tag_sections(tags, inferred)
+        sections = build_tag_sections(tags, inferred, work_tag_sets)
         self._tag_counts = dict(tags)
         self._tag_inferred = dict(inferred)
         self._tag_sections = sections
@@ -2528,7 +2532,7 @@ class MainWindow(QMainWindow):
         self._tag_items = self.tag_list.items()
 
         self.selected_authors.clear()
-        self.selected_tags.clear()
+        self.selected_groups.clear()
         self.disabled_tags.clear()
         self.filters_dirty = False
 
@@ -2560,15 +2564,19 @@ class MainWindow(QMainWindow):
         works = self.library_works or self.works
         blocked = self.config.blocked_tag_set
         counts: dict[str, int] = {}
+        work_tag_sets: list[set[str]] = []
         for work in works:
             if blocked and blocked.intersection(work.tags):
                 continue
+            work_tags: set[str] = set()
             for tag in work.tags:
                 if tag in blocked:
                     continue
                 counts[tag] = counts.get(tag, 0) + 1
+                work_tags.add(tag)
+            work_tag_sets.append(work_tags)
         inferred = infer_tag_sources(works)
-        return counts, build_tag_sections(counts, inferred)
+        return counts, build_tag_sections(counts, inferred, work_tag_sets)
 
     def export_tags(self) -> None:
         counts, sections = self._export_tag_data()
@@ -2599,13 +2607,13 @@ class MainWindow(QMainWindow):
             self,
             "导出完成",
             "已导出 %d 个 Tag。\n\n"
-            "分类分组：%d 个\nR18：%d 个\n其他：%d 个\n"
+            "原作品分类：%d 个\nR18：%d 个\n其他：%d 个\n"
             "非中文且暂无翻译：%d 个。\n\n"
             "可以在 CSV 中补充「中文翻译」「分类」「子类」，"
             "再用「导入分类」应用。"
             % (
                 stats["total"],
-                len(sections),
+                sum(1 for section in sections if section.get("kind") == "source"),
                 stats["r18"],
                 stats["other"],
                 stats["missing_translation"],
@@ -2661,34 +2669,52 @@ class MainWindow(QMainWindow):
             self.author_list.setUpdatesEnabled(True)
         self.author_result_label.setText("显示 %d / %d 位作者" % (visible, len(self._author_items)))
 
+    def _tag_entry_matches(self, entry: TagEntry, query: str) -> bool:
+        if not query.strip():
+            return True
+        if search_utils.matches(entry.label, query):
+            return True
+        for tag in entry.tags:
+            if search_utils.matches(tag, query):
+                return True
+            translation = translation_for(tag)
+            if translation and search_utils.matches(translation, query):
+                return True
+        return False
+
     def filter_tag_items(self) -> None:
         query = self.tag_search.text()
         available = self._available_tags_for_and()
+        selected = set(self.selected_groups)
         visible = 0
         self.tag_list.setUpdatesEnabled(False)
         try:
-            for name, item in self._tag_items.items():
-                disabled = name in self.disabled_tags
-                allowed = disabled or available is None or name in self.selected_tags or name in available
-                translation = translation_for(name)
-                matched = allowed and (
-                    search_utils.matches(name, query)
-                    or (bool(translation) and search_utils.matches(translation, query))
+            for key, entry in self._tag_items.items():
+                allowed = (
+                    entry.disabled
+                    or available is None
+                    or key in selected
+                    or bool(available.intersection(entry.tags))
                 )
-                item.setHidden(not matched)
+                matched = allowed and self._tag_entry_matches(entry, query)
+                entry.setHidden(not matched)
                 if matched:
                     visible += 1
         finally:
+            self.tag_list.set_query(query, refresh=False)
             self.tag_list.setUpdatesEnabled(True)
         suffix = " · 禁用 %d 个" % len(self.disabled_tags) if self.disabled_tags else ""
-        if available is not None and self.selected_tags and not available:
-            self.tag_result_label.setText("当前组合没有作品，请调整 Tag 或作者/日期" + suffix)
+        if available is not None and selected and not available:
+            self.tag_result_label.setText("当前组合没有作品，请调整分组或作者/日期" + suffix)
         elif available is not None and not available:
-            self.tag_result_label.setText("当前条件下没有可添加的 Tag" + suffix)
+            self.tag_result_label.setText("当前条件下没有可添加的分组" + suffix)
         else:
             self.tag_result_label.setText(
-                "显示 %d / %d 个 Tag%s" % (visible, len(self._tag_items), suffix)
+                "显示 %d / %d 个分组%s" % (visible, len(self._tag_items), suffix)
             )
+
+    def _selected_group_sets(self) -> list[set[str]]:
+        return [set(tags) for tags in self.selected_groups.values() if tags]
 
     def _available_tags_for_and(self) -> set[str] | None:
         if not self.tag_match_all:
@@ -2696,6 +2722,7 @@ class MainWindow(QMainWindow):
         year = str(self.year_combo.currentData() or "")
         month = str(self.month_combo.currentData() or "")
         day = str(self.day_combo.currentData() or "")
+        group_sets = self._selected_group_sets()
         available: set[str] = set()
         blocked = self.config.blocked_tag_set
         for work in self.works:
@@ -2713,7 +2740,7 @@ class MainWindow(QMainWindow):
             if day and (len(date) < 10 or date[8:10] != day):
                 continue
             work_tags = set(work.tags)
-            if self.selected_tags and not self.selected_tags.issubset(work_tags):
+            if group_sets and any(not (members & work_tags) for members in group_sets):
                 continue
             available.update(work_tags - blocked - self.disabled_tags)
         return available
@@ -2726,29 +2753,32 @@ class MainWindow(QMainWindow):
             self.selected_authors.discard(value)
         self._filters_changed()
 
-    def on_tag_clicked(self, tag: str, checked: bool) -> None:
-        if tag in self.disabled_tags:
-            item = self._tag_items.get(tag)
-            if item is not None:
-                item.setCheckState(Qt.CheckState.Unchecked)
+    def on_tag_clicked(self, key: str, checked: bool) -> None:
+        entry = self._tag_items.get(key)
+        if entry is None:
+            return
+        if entry.disabled:
+            entry.set_checked(False)
+            self.tag_list.refresh_layout()
             return
         if checked:
-            self.selected_tags.add(tag)
+            self.selected_groups[key] = list(entry.tags)
         else:
-            self.selected_tags.discard(tag)
+            self.selected_groups.pop(key, None)
         self._filters_changed()
 
-    def on_tag_right_click(self, tag: str) -> None:
-        item = self._tag_items.get(tag)
-        if tag in self.disabled_tags:
-            self.disabled_tags.discard(tag)
-            disabled = False
+    def on_tag_right_click(self, key: str) -> None:
+        entry = self._tag_items.get(key)
+        if entry is None:
+            return
+        if entry.disabled:
+            entry.set_disabled(False)
+            self.disabled_tags.difference_update(entry.tags)
         else:
-            self.disabled_tags.add(tag)
-            disabled = True
-            self.selected_tags.discard(tag)
-        if item is not None:
-            item.set_disabled(disabled)
+            entry.set_disabled(True)
+            self.disabled_tags.update(entry.tags)
+            self.selected_groups.pop(key, None)
+        self.tag_list.refresh_layout()
         self._filters_changed()
 
     def on_tag_mode_changed(self) -> None:
@@ -2777,9 +2807,10 @@ class MainWindow(QMainWindow):
                 if item.checkState() == Qt.CheckState.Checked
             }
         else:
-            self.selected_tags = {
-                name for name, item in self._tag_items.items()
-                if item.checkState() == Qt.CheckState.Checked
+            self.selected_groups = {
+                key: list(entry.tags)
+                for key, entry in self._tag_items.items()
+                if entry.checkState() == Qt.CheckState.Checked
             }
         self._filters_changed()
 
@@ -2795,15 +2826,15 @@ class MainWindow(QMainWindow):
 
     def _update_selection_labels(self) -> None:
         author_count = len(self.selected_authors)
-        tag_count = len(self.selected_tags)
+        tag_count = len(self.selected_groups)
         self.author_selected_label.setText(
             "已选 %d 位作者" % author_count if author_count else "未选择作者（全部）"
         )
         mode = "全部" if self.tag_match_all else "任一"
         suffix = " · 禁用 %d 个" % len(self.disabled_tags) if self.disabled_tags else ""
         self.tag_selected_label.setText(
-            ("已选 %d 个 Tag（匹配：%s）%s" % (tag_count, mode, suffix))
-            if tag_count else ("未选择 Tag（全部）%s" % suffix)
+            ("已选 %d 个分组（匹配：%s）%s" % (tag_count, mode, suffix))
+            if tag_count else ("未选择分组（全部）%s" % suffix)
         )
 
     def _update_view_tab_titles(self) -> None:
@@ -2812,7 +2843,7 @@ class MainWindow(QMainWindow):
         )
 
     def _update_filter_controls(self) -> None:
-        active = bool(self.selected_authors or self.selected_tags or self.disabled_tags or self._date_text())
+        active = bool(self.selected_authors or self.selected_groups or self.disabled_tags or self._date_text())
         self.clear_btn.setVisible(active)
 
     def _add_chip(self, text: str, remover) -> None:
@@ -2841,8 +2872,12 @@ class MainWindow(QMainWindow):
         if date_text:
             self._add_chip(date_text, self.clear_date_filter)
             has_chip = True
-        for tag in sorted(self.selected_tags, key=str.casefold):
-            self._add_chip(tag, lambda name=tag: self.remove_tag(name))
+        for key, entry in sorted(
+            self.selected_groups.items(),
+            key=lambda item: str(getattr(self._tag_items.get(item[0]), "label", item[0])).casefold(),
+        ):
+            label = str(getattr(self._tag_items.get(key), "label", key))
+            self._add_chip(label, lambda group_key=key: self.remove_tag(group_key))
             has_chip = True
         if not has_chip:
             label = QLabel("未筛选：显示全部作品")
@@ -2859,11 +2894,12 @@ class MainWindow(QMainWindow):
             self.author_list.blockSignals(False)
         self._filters_changed()
 
-    def remove_tag(self, name: str) -> None:
-        self.selected_tags.discard(name)
-        item = self._tag_items.get(name)
-        if item is not None:
-            item.setCheckState(Qt.CheckState.Unchecked)
+    def remove_tag(self, key: str) -> None:
+        self.selected_groups.pop(key, None)
+        entry = self._tag_items.get(key)
+        if entry is not None:
+            entry.set_checked(False)
+            self.tag_list.refresh_layout()
         self._filters_changed()
 
     def clear_date_filter(self) -> None:
@@ -2910,7 +2946,7 @@ class MainWindow(QMainWindow):
 
     def reset_filters(self) -> None:
         self.selected_authors.clear()
-        self.selected_tags.clear()
+        self.selected_groups.clear()
         self.disabled_tags.clear()
         self.author_list.blockSignals(True)
         self.author_list.setUpdatesEnabled(False)
@@ -2953,6 +2989,7 @@ class MainWindow(QMainWindow):
         day = str(self.day_combo.currentData() or "")
         works: list[Work] = []
         blocked = self.config.blocked_tag_set
+        group_sets = self._selected_group_sets()
         for work in self.works:
             if blocked and blocked.intersection(work.tags):
                 continue
@@ -2960,12 +2997,12 @@ class MainWindow(QMainWindow):
                 continue
             if self.selected_authors and work.author not in self.selected_authors:
                 continue
-            if self.selected_tags:
+            if group_sets:
                 work_tags = set(work.tags)
                 if self.tag_match_all:
-                    if not self.selected_tags.issubset(work_tags):
+                    if any(not (members & work_tags) for members in group_sets):
                         continue
-                elif not (self.selected_tags & work_tags):
+                elif not any(members & work_tags for members in group_sets):
                     continue
             date = work.date
             if year and (len(date) < 4 or date[:4] != year):
@@ -2975,7 +3012,7 @@ class MainWindow(QMainWindow):
             if day and (len(date) < 10 or date[8:10] != day):
                 continue
             works.append(work)
-        active = bool(self.selected_authors or self.selected_tags or self.disabled_tags or year or month or day)
+        active = bool(self.selected_authors or self.selected_groups or self.disabled_tags or year or month or day)
         self.filtered = works
         self.filter_label.setText("筛选结果" if active else ("收藏库" if self.mode == "favorites" else "全部作品"))
         self.filters_dirty = False
