@@ -117,6 +117,17 @@ from gallery_model import (
 )
 from gallery_viewer import ImageViewer
 import search_utils
+from tag_flow import TagFlowList
+from tag_taxonomy import (
+    apply_overrides,
+    build_tag_sections,
+    export_tags_csv,
+    import_tags_csv,
+    infer_tag_sources,
+    load_overrides,
+    save_overrides,
+    translation_for,
+)
 
 FONT = "Microsoft YaHei UI"
 WORK_ROLE = int(Qt.ItemDataRole.UserRole) + 1
@@ -125,10 +136,11 @@ FAV_ROLE = int(Qt.ItemDataRole.UserRole) + 3
 
 DAILY_VERSION = 1
 DAILY_FILE = CONFIG_DIR / "daily_random.json"
+TAG_OVERRIDES_FILE = CONFIG_DIR / "tag_overrides.json"
 DAILY_CARD_COUNT = 10
 DAILY_PICK_LIMIT = 5
 INFO_CARD_MAX_WORKS = 20
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.1.0"
 
 _CRASH_LOG_HANDLE = None
 _QT_MESSAGE_HANDLER = None
@@ -1874,6 +1886,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.config = Config()
+        apply_overrides(load_overrides(TAG_OVERRIDES_FILE))
         self.mode = "library"
         self.library_works: list[Work] = []
         self.favorites_works: list[Work] | None = None
@@ -1887,6 +1900,9 @@ class MainWindow(QMainWindow):
         self.filters_dirty = False
         self._author_items: dict[str, QListWidgetItem] = {}
         self._tag_items: dict[str, QListWidgetItem] = {}
+        self._tag_counts: dict[str, int] = {}
+        self._tag_inferred: dict[str, str] = {}
+        self._tag_sections: list[dict] = []
         self._author_search_timer = QTimer(self)
         self._author_search_timer.setSingleShot(True)
         self._author_search_timer.setInterval(160)
@@ -2221,14 +2237,22 @@ class MainWindow(QMainWindow):
         self.tag_mode_box.addItem("同时包含全部", True)
         self.tag_mode_box.currentIndexChanged.connect(self.on_tag_mode_changed)
         header.addWidget(self.tag_mode_box)
+        self.tag_export_btn = QPushButton("导出 Tag")
+        self.tag_export_btn.setToolTip("导出图库全部 Tag、分类和中文翻译为 CSV，可编辑后重新导入")
+        self.tag_export_btn.clicked.connect(self.export_tags)
+        header.addWidget(self.tag_export_btn)
+        self.tag_import_btn = QPushButton("导入分类")
+        self.tag_import_btn.setToolTip("导入编辑过的 Tag CSV，应用自定义分类与中文翻译")
+        self.tag_import_btn.clicked.connect(self.import_tags)
+        header.addWidget(self.tag_import_btn)
         self.tag_result_label = QLabel("")
         self.tag_result_label.setObjectName("Muted")
         header.addWidget(self.tag_result_label)
         layout.addLayout(header)
 
-        self.tag_list = CheckGrid(panel, cell_width=130, cell_height=30)
-        self.tag_list.itemChanged.connect(self.on_tag_item_changed)
-        self.tag_list.right_click_callback = self.on_tag_right_click
+        self.tag_list = TagFlowList(panel)
+        self.tag_list.tag_clicked.connect(self.on_tag_clicked)
+        self.tag_list.tag_right_clicked.connect(self.on_tag_right_click)
         layout.addWidget(self.tag_list, 1)
         return panel
 
@@ -2494,19 +2518,14 @@ class MainWindow(QMainWindow):
             self._author_items[author] = item
         self.author_list.blockSignals(False)
 
-        self.tag_list.blockSignals(True)
         self.tag_list.clear()
-        self._tag_items.clear()
-        for tag in sorted(tags, key=lambda value: (-tags[value], value.casefold())):
-            item = QListWidgetItem(tag)
-            item.setData(Qt.ItemDataRole.UserRole, tag)
-            item.setToolTip("%s · %d 个作品\n左键选择，右键禁用/恢复" % (tag, tags[tag]))
-            item.setSizeHint(self.tag_list.gridSize())
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Unchecked)
-            self.tag_list.addItem(item)
-            self._tag_items[tag] = item
-        self.tag_list.blockSignals(False)
+        inferred = infer_tag_sources(self.works)
+        sections = build_tag_sections(tags, inferred)
+        self._tag_counts = dict(tags)
+        self._tag_inferred = dict(inferred)
+        self._tag_sections = sections
+        self.tag_list.set_sections(sections)
+        self._tag_items = self.tag_list.items()
 
         self.selected_authors.clear()
         self.selected_tags.clear()
@@ -2537,6 +2556,95 @@ class MainWindow(QMainWindow):
         self._update_view_tab_titles()
         self._rebuild_chips()
 
+    def _export_tag_data(self) -> tuple[dict[str, int], list[dict]]:
+        works = self.library_works or self.works
+        blocked = self.config.blocked_tag_set
+        counts: dict[str, int] = {}
+        for work in works:
+            if blocked and blocked.intersection(work.tags):
+                continue
+            for tag in work.tags:
+                if tag in blocked:
+                    continue
+                counts[tag] = counts.get(tag, 0) + 1
+        inferred = infer_tag_sources(works)
+        return counts, build_tag_sections(counts, inferred)
+
+    def export_tags(self) -> None:
+        counts, sections = self._export_tag_data()
+        if not counts:
+            counts, sections = self._tag_counts, self._tag_sections
+        if not counts:
+            self.rebuild_categories()
+            counts, sections = self._export_tag_data()
+        if not counts:
+            QMessageBox.information(self, "没有 Tag", "当前图库还没有可导出的 Tag。")
+            return
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        default = CONFIG_DIR / ("tag_export_%s.csv" % time.strftime("%Y%m%d_%H%M%S"))
+        path, _selected = QFileDialog.getSaveFileName(
+            self,
+            "导出全部 Tag",
+            str(default),
+            "CSV 文件 (*.csv);;所有文件 (*)",
+        )
+        if not path:
+            return
+        try:
+            stats = export_tags_csv(path, counts, sections)
+        except OSError as exc:
+            QMessageBox.warning(self, "导出失败", str(exc))
+            return
+        QMessageBox.information(
+            self,
+            "导出完成",
+            "已导出 %d 个 Tag。\n\n"
+            "分类分组：%d 个\nR18：%d 个\n其他：%d 个\n"
+            "非中文且暂无翻译：%d 个。\n\n"
+            "可以在 CSV 中补充「中文翻译」「分类」「子类」，"
+            "再用「导入分类」应用。"
+            % (
+                stats["total"],
+                len(sections),
+                stats["r18"],
+                stats["other"],
+                stats["missing_translation"],
+            ),
+        )
+
+    def import_tags(self) -> None:
+        path, _selected = QFileDialog.getOpenFileName(
+            self,
+            "导入 Tag 分类",
+            str(CONFIG_DIR),
+            "CSV 文件 (*.csv);;所有文件 (*)",
+        )
+        if not path:
+            return
+        try:
+            data, count = import_tags_csv(path)
+            if not count:
+                QMessageBox.warning(self, "没有数据", "文件中没有可导入的 Tag 行。")
+                return
+            save_overrides(TAG_OVERRIDES_FILE, data)
+            apply_overrides(data)
+        except Exception as exc:
+            QMessageBox.warning(self, "导入失败", str(exc))
+            return
+        self.rebuild_categories()
+        QMessageBox.information(
+            self,
+            "导入完成",
+            "已导入 %d 行。\n翻译覆盖：%d 个\n分类覆盖：%d 个\n\n"
+            "已保存到：%s"
+            % (
+                count,
+                len(data.get("translations") or {}),
+                len(data.get("categories") or {}),
+                TAG_OVERRIDES_FILE,
+            ),
+        )
+
     def filter_author_items(self) -> None:
         query = self.author_search.text()
         visible = 0
@@ -2562,10 +2670,12 @@ class MainWindow(QMainWindow):
             for name, item in self._tag_items.items():
                 disabled = name in self.disabled_tags
                 allowed = disabled or available is None or name in self.selected_tags or name in available
-                matched = allowed and search_utils.matches(name, query)
-                should_hide = not matched
-                if item.isHidden() != should_hide:
-                    item.setHidden(should_hide)
+                translation = translation_for(name)
+                matched = allowed and (
+                    search_utils.matches(name, query)
+                    or (bool(translation) and search_utils.matches(translation, query))
+                )
+                item.setHidden(not matched)
                 if matched:
                     visible += 1
         finally:
@@ -2616,37 +2726,29 @@ class MainWindow(QMainWindow):
             self.selected_authors.discard(value)
         self._filters_changed()
 
-    def on_tag_item_changed(self, item: QListWidgetItem) -> None:
-        value = str(item.data(Qt.ItemDataRole.UserRole) or "")
-        if value in self.disabled_tags:
-            if item.checkState() == Qt.CheckState.Checked:
-                self.tag_list.blockSignals(True)
+    def on_tag_clicked(self, tag: str, checked: bool) -> None:
+        if tag in self.disabled_tags:
+            item = self._tag_items.get(tag)
+            if item is not None:
                 item.setCheckState(Qt.CheckState.Unchecked)
-                self.tag_list.blockSignals(False)
             return
-        if item.checkState() == Qt.CheckState.Checked:
-            self.selected_tags.add(value)
+        if checked:
+            self.selected_tags.add(tag)
         else:
-            self.selected_tags.discard(value)
+            self.selected_tags.discard(tag)
         self._filters_changed()
 
-    def on_tag_right_click(self, item: QListWidgetItem) -> None:
-        value = str(item.data(Qt.ItemDataRole.UserRole) or "")
-        if value in self.disabled_tags:
-            self.disabled_tags.discard(value)
+    def on_tag_right_click(self, tag: str) -> None:
+        item = self._tag_items.get(tag)
+        if tag in self.disabled_tags:
+            self.disabled_tags.discard(tag)
             disabled = False
         else:
-            self.disabled_tags.add(value)
+            self.disabled_tags.add(tag)
             disabled = True
-            if item.checkState() == Qt.CheckState.Checked:
-                self.tag_list.blockSignals(True)
-                item.setCheckState(Qt.CheckState.Unchecked)
-                self.tag_list.blockSignals(False)
-                self.selected_tags.discard(value)
-        font = item.font()
-        font.setStrikeOut(disabled)
-        item.setFont(font)
-        item.setForeground(QColor("#9aa3af" if disabled else "#1f2329"))
+            self.selected_tags.discard(tag)
+        if item is not None:
+            item.set_disabled(disabled)
         self._filters_changed()
 
     def on_tag_mode_changed(self) -> None:
@@ -2761,9 +2863,7 @@ class MainWindow(QMainWindow):
         self.selected_tags.discard(name)
         item = self._tag_items.get(name)
         if item is not None:
-            self.tag_list.blockSignals(True)
             item.setCheckState(Qt.CheckState.Unchecked)
-            self.tag_list.blockSignals(False)
         self._filters_changed()
 
     def clear_date_filter(self) -> None:
@@ -2809,28 +2909,19 @@ class MainWindow(QMainWindow):
         self.day_combo.blockSignals(False)
 
     def reset_filters(self) -> None:
-        had_disabled = set(self.disabled_tags)
         self.selected_authors.clear()
         self.selected_tags.clear()
         self.disabled_tags.clear()
-        for widget, items in ((self.author_list, self._author_items), (self.tag_list, self._tag_items)):
-            widget.blockSignals(True)
-            widget.setUpdatesEnabled(False)
-            try:
-                for item in items.values():
-                    if item.checkState() != Qt.CheckState.Unchecked:
-                        item.setCheckState(Qt.CheckState.Unchecked)
-            finally:
-                widget.setUpdatesEnabled(True)
-            widget.blockSignals(False)
-        for tag in had_disabled:
-            item = self._tag_items.get(tag)
-            if item is None:
-                continue
-            font = item.font()
-            font.setStrikeOut(False)
-            item.setFont(font)
-            item.setForeground(QColor("#1f2329"))
+        self.author_list.blockSignals(True)
+        self.author_list.setUpdatesEnabled(False)
+        try:
+            for item in self._author_items.values():
+                if item.checkState() != Qt.CheckState.Unchecked:
+                    item.setCheckState(Qt.CheckState.Unchecked)
+        finally:
+            self.author_list.setUpdatesEnabled(True)
+        self.author_list.blockSignals(False)
+        self.tag_list.reset_states()
         for combo in (self.year_combo, self.month_combo):
             combo.blockSignals(True)
             combo.setCurrentIndex(0)
