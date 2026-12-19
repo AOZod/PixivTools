@@ -140,7 +140,7 @@ TAG_OVERRIDES_FILE = CONFIG_DIR / "tag_overrides.json"
 DAILY_CARD_COUNT = 10
 DAILY_PICK_LIMIT = 5
 INFO_CARD_MAX_WORKS = 20
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 
 _CRASH_LOG_HANDLE = None
 _QT_MESSAGE_HANDLER = None
@@ -2613,7 +2613,11 @@ class MainWindow(QMainWindow):
             "再用「导入分类」应用。"
             % (
                 stats["total"],
-                sum(1 for section in sections if section.get("kind") == "source"),
+                sum(
+                    len(section.get("groups") or [])
+                    for section in sections
+                    if section.get("kind") == "works"
+                ),
                 stats["r18"],
                 stats["other"],
                 stats["missing_translation"],
@@ -2761,6 +2765,7 @@ class MainWindow(QMainWindow):
             entry.set_checked(False)
             self.tag_list.refresh_layout()
             return
+        entry.set_checked(checked)
         if checked:
             self.selected_groups[key] = list(entry.tags)
         else:

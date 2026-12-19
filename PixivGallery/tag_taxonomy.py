@@ -18,11 +18,13 @@ from pathlib import Path
 SOURCE_GROUPS: dict[str, list[str]] = {
     "明日方舟": [
         "明日方舟", "アークナイツ", "Arknights", "arknights",
+        "Arknigths", "arkingths", "ア一クナイッ",
     ],
     "明日方舟：终末地": [
         "明日方舟终末地", "明日方舟:终末地", "アークナイツ:エンドフィールド",
         "アークナイツエンドフィールド", "ArknightsEndfield", "Arknights:Endfield",
-        "エンドフィールド", "终末地",
+        "エンドフィールド", "终末地", "endfield", "Endfield",
+        "アークナイツェンドフィールド",
     ],
     "蔚蓝档案": [
         "ブルーアーカイブ", "BlueArchive", "Blue Archive", "ブルアカ",
@@ -35,11 +37,15 @@ SOURCE_GROUPS: dict[str, list[str]] = {
         "スターレイル", "星穹鉄道",
     ],
     "鸣潮": ["鸣潮", "鳴潮", "WutheringWaves", "Wuthering Waves"],
-    "绝区零": ["绝区零", "ゼンレスゾーンゼロ", "ZenlessZoneZero", "Zenless Zone Zero"],
+    "绝区零": [
+        "绝区零", "ゼンレスゾーンゼロ", "ZenlessZoneZero", "Zenless Zone Zero",
+        "ゼンゼロ", "ZZZ",
+    ],
     "碧蓝航线": ["碧蓝航线", "アズールレーン", "AzurLane", "Azur Lane", "アズレン"],
     "少女前线": [
         "少女前线", "少女前線", "ドールズフロントライン",
         "GirlsFrontline", "Girls' Frontline",
+        "ニューラルクラウド", "NeuralCloud", "云图计划",
     ],
     "Fate/Grand Order": ["Fate/GrandOrder", "Fate/Grand Order", "FGO"],
     "BanG Dream!": [
@@ -48,20 +54,44 @@ SOURCE_GROUPS: dict[str, list[str]] = {
     ],
     "学园偶像大师": ["学园偶像大师", "学園アイドルマスター", "学マス"],
     "赛马娘": ["赛马娘", "ウマ娘", "UmaMusume", "Uma Musume"],
-    "胜利女神：妮姬": ["胜利女神：妮姬", "勝利女神：妮姬", "NIKKE", "Nikke"],
-    "崩坏3": ["崩坏3", "崩壊3rd", "HonkaiImpact3rd", "Honkai Impact 3rd"],
-    "战双帕弥什": ["战双帕弥什", "パニシング:グレイレイヴン", "PunishingGrayRaven"],
-    "重返未来：1999": ["重返未来1999", "重返未来：1999", "Reverse:1999", "Reverse1999"],
+    "胜利女神：妮姬": [
+        "胜利女神：妮姬", "勝利女神：妮姬", "NIKKE", "Nikke",
+        "勝利の女神:NIKKE", "勝利の女神NIKKE", "胜利女神:妮姬",
+    ],
+    "崩坏3": [
+        "崩坏3", "崩壊3rd", "HonkaiImpact3rd", "Honkai Impact 3rd",
+        "崩坏三", "崩壊3", "honkai impact",
+    ],
+    "战双帕弥什": [
+        "战双帕弥什", "パニシング:グレイレイヴン", "PunishingGrayRaven",
+        "パニグレ",
+    ],
+    "重返未来：1999": [
+        "重返未来1999", "重返未来：1999", "Reverse:1999", "Reverse1999",
+        "リバース:1999",
+    ],
     "英雄联盟": ["英雄联盟", "LeagueofLegends", "League of Legends", "LOL"],
     "守望先锋": ["守望先锋", "Overwatch"],
-    "艾尔登法环": ["艾尔登法环", "EldenRing", "Elden Ring"],
-    "宝可梦": ["宝可梦", "ポケモン", "Pokemon", "Pokémon"],
+    "艾尔登法环": [
+        "艾尔登法环", "EldenRing", "Elden Ring", "エルデンリング",
+        "ELDENRING:NIGHTREIGN", "Nightreign",
+    ],
+    "宝可梦": [
+        "宝可梦", "ポケモン", "Pokemon", "Pokémon",
+        "宝可梦动画", "PokemonAnime",
+    ],
     "东方Project": ["东方Project", "東方Project", "東方", "Touhou"],
-    "舰队Collection": ["舰队Collection", "艦これ", "KantaiCollection", "KanColle"],
+    "舰队Collection": [
+        "舰队Collection", "艦これ", "KantaiCollection", "KanColle",
+        "艦隊これくしょん",
+    ],
     "偶像大师": ["偶像大师", "アイドルマスター", "Idolmaster", "アイドルマスターシャイニーカラーズ", "シャニマス"],
     "LoveLive!": ["LoveLive!", "ラブライブ!", "ラブライブ"],
     "孤独摇滚!": ["孤独摇滚", "ぼっち・ざ・ろっく!", "Bocchi the Rock!"],
-    "碧蓝幻想": ["碧蓝幻想", "グランブルーファンタジー", "GranblueFantasy", "Granblue Fantasy", "GBF"],
+    "碧蓝幻想": [
+        "碧蓝幻想", "グランブルーファンタジー", "GranblueFantasy",
+        "Granblue Fantasy", "GBF", "グラブル",
+    ],
     "Re:从零开始的异世界生活": [
         "Re:从零开始的异世界生活", "Re:ゼロから始める異世界生活", "Re:ゼロ",
         "リゼロ", "Re:Zero", "ReZero",
@@ -80,6 +110,77 @@ SOURCE_GROUPS: dict[str, list[str]] = {
         "お隣の天使様",
     ],
     "VOCALOID": ["VOCALOID", "ボーカロイド", "初音ミク", "HatsuneMiku", "Hatsune Miku"],
+    "公主连结 Re:Dive": [
+        "プリコネ", "プリンセスコネクト", "PrincessConnect", "公主连结",
+        "公主链接",
+    ],
+    "葬送的芙莉莲": ["葬送のフリーレン", "葬送的芙莉莲", "Frieren"],
+    "Stella Sora": ["ステラソラ", "StellaSora", "Stella Sora"],
+    "Fate系列": [
+        "Fate", "Fate/staynight", "Fate/stay night", "Fate/Apocrypha",
+        "Fate系列",
+    ],
+    "魔法少女伊莉雅": [
+        "プリズマ☆イリヤ", "PrismaIllya", "Fate/kaleidliner", "魔法少女伊莉雅",
+    ],
+    "为美好的世界献上祝福": [
+        "このすば", "KonoSuba", "この素晴らしい世界に祝福を", "为美好的世界献上祝福",
+    ],
+    "地下城与勇士": ["アラド戦記", "AradSenki", "地下城与勇士"],
+    "千恋＊万花": ["千恋*万花", "千恋万花", "SenrenBanka"],
+    "OVERLORD": ["オーバーロード", "OVERLORD"],
+    "电锯人": ["チェンソーマン", "ChainsawMan", "电锯人"],
+    "刀剑神域": ["SAO", "SwordArtOnline", "ソードアート・オンライン", "刀剑神域"],
+    "小林家的龙女仆": [
+        "小林さんちのメイドラゴン", "MissKobayashi", "小林家的龙女仆",
+    ],
+    "白圣女与黑牧师": ["白聖女と黒牧師", "白圣女与黑牧师"],
+    "擅长逃跑的殿下": ["逃げ上手の若君", "NigeJouzu", "擅长逃跑的殿下"],
+    "Arcaea": ["Arcaea", "arcaea"],
+    "Dr.STONE": ["Dr.STONE", "DrStone", "ドクターストーン"],
+    "杀戮尖塔": ["SlaytheSpire", "Slay the Spire", "杀戮尖塔"],
+    "卡拉彼丘": ["Strinova", "卡拉彼丘"],
+    "maimai": ["maimai"],
+    "兽娘动物园": ["けものフレンズ", "KemonoFriends", "兽娘动物园"],
+    "赛博朋克：边缘行者": ["エッジランナーズ", "Edgerunners", "边缘行者"],
+    "异度神剑2": ["ゼノブレイド2", "Xenoblade2", "异度神剑2"],
+    "棕色尘埃": ["ブラウンダスト", "BrownDust", "棕色尘埃"],
+    "女神异闻录3": ["ペルソナ3", "Persona3", "女神异闻录3"],
+    "ATRI": ["ATRI"],
+    "少女与战车": ["GuP", "GirlsUndPanzer", "少女与战车"],
+    "Helltaker": ["Helltaker"],
+    "MiSide": ["MiSide"],
+    "NEEDY GIRL OVERDOSE": [
+        "NEEDY GIRL OVERDOSE", "NeedyGirlOverdose", "NEEDY_GIRL_OVERDOSE",
+    ],
+    "海贼王": ["ONEPIECE", "ONE PIECE", "ワンピース", "海贼王"],
+    "无畏契约": ["Valorant", "VALORANT", "无畏契约"],
+    "少女乐队哭泣": ["ガールズバンドクライ", "GirlsBandCry", "少女乐队哭泣"],
+    "罪恶装备": ["ギルティギア", "GuiltyGear", "罪恶装备"],
+    "国家队": ["ダリフラ", "DarlingInTheFranxx"],
+    "胆大党": ["ダンダダン", "Dandadan"],
+    "少女前线2": ["ドールズフロントライン2", "GirlsFrontline2", "少女前线2"],
+    "海王星": ["ネプテューヌ", "Neptunia"],
+    "塞尔达传说：旷野之息": [
+        "ブレスオブザワイルド", "BreathOfTheWild", "旷野之息",
+    ],
+    "怪物弹珠": ["モンスト", "MonsterStrike", "怪物弹珠"],
+    "莉可丽丝": ["リコリス・リコイル", "LycorisRecoil", "莉可丽丝"],
+    "七大罪": ["七つの大罪", "SevenDeadlySins", "七大罪"],
+    "我的英雄学院": [
+        "僕のヒーローアカデミア", "MyHeroAcademia", "我的英雄学院",
+    ],
+    "咒术回战": ["呪術廻戦", "JujutsuKaisen", "咒术回战"],
+    "甲铁城的卡巴内瑞": ["甲鉄城のカバネリ", "Kabaneri", "甲铁城的卡巴内瑞"],
+    "白夜极光": ["白夜極光", "AlchemyStars", "白夜极光"],
+    "花骑士": ["花騎士", "FlowerKnightGirl"],
+    "超辉夜姬": ["超かぐや姫!"],
+    "异环": ["NTE", "异环", "NevernessToEverness"],
+    "边狱公司": ["LCB", "LimbusCompany", "边狱公司"],
+    "SiNiSistar": ["SiNiSistar"],
+    "巴哈姆特之怒": ["shingeki no bahamut", "巴哈姆特之怒"],
+    "魔女之旅": ["majo no tabitabi", "魔女之旅"],
+    "星引擎": ["アストラルパーティー", "AstralParty"],
 }
 
 # ---------------------------------------------------------------- 角色
@@ -400,7 +501,8 @@ OTHER_RULES: list[tuple[str, str, tuple[str, ...]]] = [
     ("画面元素", "服装", (
         "服装", "コスチューム", "衣装", "制服", "水着", "私服", "着物",
         "浴衣", "ドレス", "メイド", "ナース", "セーラー服", "体操服",
-        "軍服", "スーツ", "ニーソ", "コート",
+        "軍服", "スーツ", "ニーソ", "コート", "バニーガール", "バニー",
+        "パジャマ", "戦闘服", "レオタード",
     )),
     ("画面元素", "背景", (
         "背景", "風景", "风景", "landscape", "scenery", "building",
@@ -525,7 +627,7 @@ def _suffix_source(tag: str) -> str:
         return ""
     if any(keyword.casefold() in suffix.casefold() for keyword in R18_KEYWORDS):
         return ""
-    return suffix
+    return ""
 
 
 def source_for_tag(tag: str) -> str:
@@ -581,6 +683,10 @@ def classify_tag(tag: str) -> tuple[str, str]:
         return CHARACTERS[key][0], "角色"
     matched = _PAREN_RE.match(str(tag or "").strip())
     if matched:
+        base = matched.group(1).strip()
+        base_entry = CHARACTERS.get(_norm(base))
+        if base_entry:
+            return base_entry[0], "角色"
         suffix = matched.group(2).strip()
         source = SOURCE_ALIASES.get(_norm(suffix))
         if source:
@@ -733,19 +839,25 @@ def build_tag_sections(
     key_counts = {key: 0 for key in groups}
     section_counts: dict[str, int] = defaultdict(int)
     section_titles = {item["section"] for item in groups.values()}
+    works_total = 0
     if work_tag_sets:
         for tags in work_tag_sets:
             seen_keys: set[str] = set()
             seen_sections: set[str] = set()
+            has_source = False
             for tag in tags:
                 key = tag_group.get(tag)
                 if key:
                     seen_keys.add(key)
                     seen_sections.add(groups[key]["section"])
+                section = tag_section.get(tag)
+                if section and section not in ("R18", "其他"):
+                    has_source = True
             for key in seen_keys:
                 key_counts[key] += 1
             for section in seen_sections:
                 section_counts[section] += 1
+            works_total += 1 if has_source else 0
     else:
         for key, item in groups.items():
             key_counts[key] = sum(count for _tag, count in item["members"])
@@ -759,6 +871,11 @@ def build_tag_sections(
                     break
                 total += key_counts.get(key, 0)
             section_counts[section] = total
+        works_total = sum(
+            section_counts.get(title, 0)
+            for title in section_titles
+            if title not in ("R18", "其他")
+        )
     for section, key in all_keys.items():
         key_counts[key] = section_counts.get(section, key_counts.get(key, 0))
 
@@ -783,24 +900,50 @@ def build_tag_sections(
     def sort_groups(items: list[dict]) -> list[dict]:
         if items and items[0]["section"] == "其他":
             return sorted(items, key=group_order)
-        return sorted(items, key=lambda item: (0 if item["all"] else 1, -item["count"], item["label"].casefold()))
+        return sorted(
+            items,
+            key=lambda item: (
+                0 if item["all"] else 1,
+                -item["count"],
+                item["label"].casefold(),
+            ),
+        )
 
     sections: list[dict] = []
     sources = [title for title in section_titles if title not in ("R18", "其他")]
     sources.sort(key=lambda title: (-section_counts.get(title, 0), title))
-    for index, source in enumerate(sources):
-        items = [item for item in groups.values() if item["section"] == source]
-        total = section_counts.get(source, 0)
+    work_groups: list[dict] = []
+    for source in sources:
+        total = int(section_counts.get(source, 0))
         if total <= 0:
             continue
+        work = groups[all_keys[source]]
+        children = sorted(
+            (
+                item
+                for item in groups.values()
+                if item["section"] == source and not item["all"]
+            ),
+            key=lambda item: (-item["count"], item["label"].casefold()),
+        )
+        work["section"] = "原作品"
+        work["origin"] = source
+        work["count"] = total
+        work["children"] = children
+        for child in children:
+            child["section"] = "原作品"
+            child["origin"] = source
+        work_groups.append(work)
+    work_groups.sort(key=lambda item: (-item["count"], item["label"].casefold()))
+    if work_groups:
         sections.append(
             {
-                "title": source,
-                "kind": "source",
-                "color": SOURCE_COLORS[index % len(SOURCE_COLORS)],
-                "total": total,
-                "all_key": all_keys.get(source, ""),
-                "groups": sort_groups(items),
+                "title": "原作品",
+                "kind": "works",
+                "color": SOURCE_COLORS[0],
+                "total": int(works_total),
+                "all_key": "",
+                "groups": work_groups,
             }
         )
     for title, color, kind in (("R18", R18_COLOR, "r18"), ("其他", OTHER_COLOR, "other")):
@@ -896,12 +1039,18 @@ def export_tags_csv(
     """导出全部 Tag；只写文件，不向界面或日志输出 Tag 内容。"""
     section_map: dict[str, tuple[str, str]] = {}
     for section in sections or []:
-        title = str(section.get("title") or "")
+        default_title = str(section.get("title") or "")
         for group in section.get("groups") or []:
             group_title = str(group.get("title") or "")
+            title = str(group.get("origin") or default_title)
             for item in group.get("tags") or []:
                 tag = item[0] if isinstance(item, (list, tuple)) else item
                 section_map[str(tag)] = (title, group_title)
+            for child in group.get("children") or []:
+                child_title = str(child.get("origin") or title)
+                for item in child.get("tags") or []:
+                    tag = item[0] if isinstance(item, (list, tuple)) else item
+                    section_map[str(tag)] = (child_title, "角色")
 
     rows = sorted(
         tag_counts.items(),

@@ -28,6 +28,8 @@ class TagEntry:
     tags: list[str] = field(default_factory=list)
     members: list[tuple[str, int]] = field(default_factory=list)
     all_members: bool = False
+    child_keys: list[str] = field(default_factory=list)
+    parent_key: str = ""
     checked: bool = False
     disabled: bool = False
     hidden: bool = False
@@ -65,7 +67,7 @@ class TagEntry:
 
     def tooltip(self) -> str:
         if self.all_members:
-            return "%s · 共 %d 个作品\n点击筛选该作品全部内容；点左侧三角展开角色" % (
+            return "%s · 共 %d 个作品\n点击筛选该作品全部内容，选中后在下方显示角色" % (
                 self.label,
                 self.count,
             )
@@ -88,6 +90,7 @@ class TagFlowCanvas(QWidget):
         self.entries: dict[str, TagEntry] = {}
         self.sections: list[dict] = []
         self._section_index: dict[str, list[TagEntry]] = {}
+        self._kinds: dict[str, str] = {}
         self.collapsed: set[str] = set()
         self.query = ""
         self._known_sections: set[str] = set()
@@ -110,28 +113,42 @@ class TagFlowCanvas(QWidget):
         self.sections = sections or []
         self.entries = {}
         self._section_index = {}
+        self._kinds = {
+            str(section.get("title") or ""): str(section.get("kind") or "")
+            for section in self.sections
+        }
         titles: set[str] = set()
+
+        def make_entry(group: dict, title: str, parent_key: str = "") -> TagEntry:
+            key = str(group.get("key") or group.get("label") or "")
+            entry = TagEntry(
+                key=key,
+                label=str(group.get("label") or key),
+                count=int(group.get("count") or 0),
+                section=title,
+                group=str(group.get("title") or ""),
+                tags=[str(tag) for tag in group.get("tags") or []],
+                members=list(group.get("members") or []),
+                all_members=bool(group.get("all")),
+                parent_key=parent_key,
+            )
+            entry.color = self._chip_color(key, title)
+            self.entries[key] = entry
+            return entry
+
         for section in self.sections:
             title = str(section.get("title") or "")
             titles.add(title)
             bucket = self._section_index.setdefault(title, [])
             for group in section.get("groups") or []:
-                key = str(group.get("key") or group.get("label") or "")
-                if not key:
+                entry = make_entry(group, title)
+                if not entry.key:
                     continue
-                entry = TagEntry(
-                    key=key,
-                    label=str(group.get("label") or key),
-                    count=int(group.get("count") or 0),
-                    section=title,
-                    group=str(group.get("title") or ""),
-                    tags=[str(tag) for tag in group.get("tags") or []],
-                    members=list(group.get("members") or []),
-                    all_members=bool(group.get("all")),
-                )
-                entry.color = self._chip_color(key, title)
-                self.entries[key] = entry
                 bucket.append(entry)
+                for child_group in group.get("children") or []:
+                    child = make_entry(child_group, title, entry.key)
+                    if child.key:
+                        entry.child_keys.append(child.key)
         self.collapsed &= titles
         self.collapsed |= titles - self._known_sections
         self._known_sections = titles
@@ -162,12 +179,19 @@ class TagFlowCanvas(QWidget):
             entry.disabled = False
         self.update()
 
+    def _work_visible(self, entry: TagEntry) -> bool:
+        if not entry.hidden:
+            return True
+        return any(
+            key in self.entries and not self.entries[key].hidden
+            for key in entry.child_keys
+        )
+
     def _section_entries(self, title: str) -> list[TagEntry]:
-        return [
-            entry
-            for entry in self._section_index.get(title, [])
-            if not entry.hidden
-        ]
+        entries = self._section_index.get(title, [])
+        if self._kinds.get(title) == "works":
+            return [entry for entry in entries if self._work_visible(entry)]
+        return [entry for entry in entries if not entry.hidden]
 
     def _section_expanded(self, title: str) -> bool:
         if self.query.strip():
@@ -199,14 +223,57 @@ class TagFlowCanvas(QWidget):
 
             for section in self.sections:
                 title = str(section.get("title") or "")
+                kind = str(section.get("kind") or "")
                 entries = self._section_entries(title)
                 if not entries:
                     continue
+                header_rect = QRect(margin, y, content_width, header_height)
+
+                if kind == "works":
+                    draw_items.append(("header", section, header_rect, QRect(), QRect(), None))
+                    y += header_height
+                    x = margin
+                    for entry in entries:
+                        x, y = self._place_chip(
+                            entry, x, y, margin, content_width,
+                            chip_height, gap_x, gap_y, draw_items, hits,
+                        )
+                        longest = max(longest, entry.rect.width())
+                    y += chip_height + gap_y
+                    for entry in entries:
+                        child_entries = [
+                            self.entries[key]
+                            for key in entry.child_keys
+                            if key in self.entries and not self.entries[key].hidden
+                        ]
+                        if not child_entries:
+                            continue
+                        if not (
+                            entry.checked
+                            or self.query.strip()
+                            or any(child.checked for child in child_entries)
+                        ):
+                            continue
+                        draw_items.append(
+                            ("subheader", "角色 · %s · %d 个选项" % (entry.label, len(child_entries)),
+                             QRect(margin + 4, y, content_width, sub_height))
+                        )
+                        y += sub_height + 2
+                        x = margin
+                        for child in child_entries:
+                            x, y = self._place_chip(
+                                child, x, y, margin, content_width,
+                                chip_height, gap_x, gap_y, draw_items, hits,
+                            )
+                            longest = max(longest, child.rect.width())
+                        y += chip_height + gap_y
+                    y += 6
+                    continue
+
                 all_entry = self.entries.get(str(section.get("all_key") or ""))
                 if all_entry is not None and all_entry.hidden:
                     all_entry = None
                 expanded = self._section_expanded(title)
-                header_rect = QRect(margin, y, content_width, header_height)
                 tri_rect = QRect(margin + 2, y + (header_height - 18) // 2, 18, 18)
                 pill_rect = QRect()
                 if all_entry is not None:
@@ -235,44 +302,28 @@ class TagFlowCanvas(QWidget):
 
                 if expanded:
                     children = [entry for entry in entries if entry is not all_entry]
-                    if section.get("kind") == "source":
-                        if children:
+                    order: list[str] = []
+                    buckets: dict[str, list[TagEntry]] = {}
+                    for entry in children:
+                        if entry.group not in buckets:
+                            buckets[entry.group] = []
+                            order.append(entry.group)
+                        buckets[entry.group].append(entry)
+                    for group_title in order:
+                        if group_title and group_title != title:
                             draw_items.append(
-                                ("subheader", "角色 · %d 个选项" % len(children),
+                                ("subheader", group_title,
                                  QRect(margin + 4, y, content_width, sub_height))
                             )
                             y += sub_height + 2
-                            x = margin
-                            for entry in children:
-                                x, y = self._place_chip(
-                                    entry, x, y, margin, content_width,
-                                    chip_height, gap_x, gap_y, draw_items, hits,
-                                )
-                                longest = max(longest, entry.rect.width())
-                            y += chip_height + gap_y
-                    else:
-                        order: list[str] = []
-                        buckets: dict[str, list[TagEntry]] = {}
-                        for entry in children:
-                            if entry.group not in buckets:
-                                buckets[entry.group] = []
-                                order.append(entry.group)
-                            buckets[entry.group].append(entry)
-                        for group_title in order:
-                            if group_title and group_title != title:
-                                draw_items.append(
-                                    ("subheader", group_title,
-                                     QRect(margin + 4, y, content_width, sub_height))
-                                )
-                                y += sub_height + 2
-                            x = margin
-                            for entry in buckets[group_title]:
-                                x, y = self._place_chip(
-                                    entry, x, y, margin, content_width,
-                                    chip_height, gap_x, gap_y, draw_items, hits,
-                                )
-                                longest = max(longest, entry.rect.width())
-                            y += chip_height + gap_y
+                        x = margin
+                        for entry in buckets[group_title]:
+                            x, y = self._place_chip(
+                                entry, x, y, margin, content_width,
+                                chip_height, gap_x, gap_y, draw_items, hits,
+                            )
+                            longest = max(longest, entry.rect.width())
+                        y += chip_height + gap_y
                     y += 6
                 else:
                     y += 2
@@ -327,21 +378,23 @@ class TagFlowCanvas(QWidget):
                 if not rect.intersects(clip):
                     continue
                 title = str(section.get("title") or "")
-                expanded = self._section_expanded(title)
-                painter.setFont(self._sub_font)
-                painter.setPen(QPen(QColor("#8a93a0")))
-                painter.drawText(
-                    tri_rect,
-                    Qt.AlignmentFlag.AlignCenter,
-                    "▾" if expanded else "▸",
-                )
+                is_works = str(section.get("kind") or "") == "works"
+                if not is_works:
+                    expanded = self._section_expanded(title)
+                    painter.setFont(self._sub_font)
+                    painter.setPen(QPen(QColor("#8a93a0")))
+                    painter.drawText(
+                        tri_rect,
+                        Qt.AlignmentFlag.AlignCenter,
+                        "▾" if expanded else "▸",
+                    )
                 painter.setFont(self._header_font)
                 if all_entry is not None and pill_rect.isValid():
                     self._paint_chip(painter, all_entry, pill_rect, colors)
                 else:
                     painter.setPen(QPen(QColor("#1f2329")))
                     painter.drawText(
-                        rect.adjusted(24, 0, -110, 0),
+                        rect.adjusted(4 if is_works else 24, 0, -110, 0),
                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                         title,
                     )
