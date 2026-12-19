@@ -15,6 +15,7 @@ CHIP_COLORS = [
     "#2f9aa8", "#c05a7a", "#6b7f3a", "#5d6bb0",
 ]
 R18_CHIP_COLORS = ["#d9536f", "#c05a7a", "#b04a63", "#d16a85"]
+DRESS_CHIP_COLORS = ["#b9823e", "#a8743a", "#c08a4a", "#9c6a33"]
 OTHER_CHIP_COLORS = ["#7a8699", "#6b7f3a", "#3f8f8f", "#8a7a6b"]
 
 
@@ -167,6 +168,8 @@ class TagFlowCanvas(QWidget):
     def _chip_color(key: str, section: str) -> str:
         if section == "R18":
             palette = R18_CHIP_COLORS
+        elif section == "服饰":
+            palette = DRESS_CHIP_COLORS
         elif section == "其他":
             palette = OTHER_CHIP_COLORS
         else:

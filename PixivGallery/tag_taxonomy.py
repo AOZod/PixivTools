@@ -34,7 +34,7 @@ SOURCE_GROUPS: dict[str, list[str]] = {
     "崩坏：星穹铁道": [
         "崩坏星穹铁道", "崩壊スターレイル", "崩壊:スターレイル",
         "HonkaiStarRail", "Honkai: Star Rail", "星穹铁道", "崩铁",
-        "スターレイル", "星穹鉄道",
+        "スターレイル", "星穹鉄道", "崩坏:星穹铁道", "Honkai:StarRail",
     ],
     "鸣潮": ["鸣潮", "鳴潮", "WutheringWaves", "Wuthering Waves"],
     "绝区零": [
@@ -60,11 +60,11 @@ SOURCE_GROUPS: dict[str, list[str]] = {
     ],
     "崩坏3": [
         "崩坏3", "崩壊3rd", "HonkaiImpact3rd", "Honkai Impact 3rd",
-        "崩坏三", "崩壊3", "honkai impact",
+        "崩坏三", "崩壊3", "honkai impact", "崩坏3rd",
     ],
     "战双帕弥什": [
         "战双帕弥什", "パニシング:グレイレイヴン", "PunishingGrayRaven",
-        "パニグレ",
+        "パニグレ", "PUNISHING:GRAYRAVEN",
     ],
     "重返未来：1999": [
         "重返未来1999", "重返未来：1999", "Reverse:1999", "Reverse1999",
@@ -85,7 +85,11 @@ SOURCE_GROUPS: dict[str, list[str]] = {
         "舰队Collection", "艦これ", "KantaiCollection", "KanColle",
         "艦隊これくしょん",
     ],
-    "偶像大师": ["偶像大师", "アイドルマスター", "Idolmaster", "アイドルマスターシャイニーカラーズ", "シャニマス"],
+    "偶像大师": [
+        "偶像大师", "アイドルマスター", "Idolmaster",
+        "アイドルマスターシャイニーカラーズ", "シャニマス",
+        "U149", "アイドルマスターシンデレラガールズ",
+    ],
     "LoveLive!": ["LoveLive!", "ラブライブ!", "ラブライブ"],
     "孤独摇滚!": ["孤独摇滚", "ぼっち・ざ・ろっく!", "Bocchi the Rock!"],
     "碧蓝幻想": [
@@ -112,7 +116,11 @@ SOURCE_GROUPS: dict[str, list[str]] = {
     "VOCALOID": ["VOCALOID", "ボーカロイド", "初音ミク", "HatsuneMiku", "Hatsune Miku"],
     "公主连结 Re:Dive": [
         "プリコネ", "プリンセスコネクト", "PrincessConnect", "公主连结",
-        "公主链接",
+        "公主链接", "プリコネR", "プリンセスコネクト!Re:Dive",
+    ],
+    "交响诗篇": ["エウレカセブン", "EurekaSeven", "交响诗篇"],
+    "终末的女武神": [
+        "終末のワルキューレ", "終ワル", "RecordOfRagnarok", "终末的女武神",
     ],
     "葬送的芙莉莲": ["葬送のフリーレン", "葬送的芙莉莲", "Frieren"],
     "Stella Sora": ["ステラソラ", "StellaSora", "Stella Sora"],
@@ -140,7 +148,7 @@ SOURCE_GROUPS: dict[str, list[str]] = {
     "Dr.STONE": ["Dr.STONE", "DrStone", "ドクターストーン"],
     "杀戮尖塔": ["SlaytheSpire", "Slay the Spire", "杀戮尖塔"],
     "卡拉彼丘": ["Strinova", "卡拉彼丘"],
-    "maimai": ["maimai"],
+    "maimai": ["maimai", "maimaiでらっくす"],
     "兽娘动物园": ["けものフレンズ", "KemonoFriends", "兽娘动物园"],
     "赛博朋克：边缘行者": ["エッジランナーズ", "Edgerunners", "边缘行者"],
     "异度神剑2": ["ゼノブレイド2", "Xenoblade2", "异度神剑2"],
@@ -159,16 +167,22 @@ SOURCE_GROUPS: dict[str, list[str]] = {
     "罪恶装备": ["ギルティギア", "GuiltyGear", "罪恶装备"],
     "国家队": ["ダリフラ", "DarlingInTheFranxx"],
     "胆大党": ["ダンダダン", "Dandadan"],
-    "少女前线2": ["ドールズフロントライン2", "GirlsFrontline2", "少女前线2"],
+    "少女前线2": [
+        "ドールズフロントライン2", "GirlsFrontline2", "少女前线2",
+        "少前2:追放", "少前2追放",
+    ],
     "海王星": ["ネプテューヌ", "Neptunia"],
     "塞尔达传说：旷野之息": [
         "ブレスオブザワイルド", "BreathOfTheWild", "旷野之息",
     ],
     "怪物弹珠": ["モンスト", "MonsterStrike", "怪物弹珠"],
-    "莉可丽丝": ["リコリス・リコイル", "LycorisRecoil", "莉可丽丝"],
+    "莉可丽丝": [
+        "リコリス・リコイル", "LycorisRecoil", "莉可丽丝", "リコリコ",
+    ],
     "七大罪": ["七つの大罪", "SevenDeadlySins", "七大罪"],
     "我的英雄学院": [
         "僕のヒーローアカデミア", "MyHeroAcademia", "我的英雄学院",
+        "MHA", "ヒロアカ",
     ],
     "咒术回战": ["呪術廻戦", "JujutsuKaisen", "咒术回战"],
     "甲铁城的卡巴内瑞": ["甲鉄城のカバネリ", "Kabaneri", "甲铁城的卡巴内瑞"],
@@ -179,8 +193,53 @@ SOURCE_GROUPS: dict[str, list[str]] = {
     "边狱公司": ["LCB", "LimbusCompany", "边狱公司"],
     "SiNiSistar": ["SiNiSistar"],
     "巴哈姆特之怒": ["shingeki no bahamut", "巴哈姆特之怒"],
-    "魔女之旅": ["majo no tabitabi", "魔女之旅"],
+    "魔女之旅": [
+        "majo no tabitabi", "魔女之旅", "魔女の旅々", "WanderingWitch",
+    ],
     "星引擎": ["アストラルパーティー", "AstralParty"],
+    "欢迎来到实力至上主义的教室": [
+        "ようこそ実力至上主義の教室へ", "よう実", "ClassroomOfTheElite",
+        "欢迎来到实力至上主义的教室",
+    ],
+    "五等分的新娘": ["五等分の花嫁", "五等分的新娘", "Gotoubun"],
+    "鬼灭之刃": ["鬼滅の刃", "鬼灭之刃", "KimetsuNoYaiba", "DemonSlayer"],
+    "败犬女主太多了": [
+        "負けヒロインが多すぎる!", "負けヒロインが多すぎる", "Makeine",
+        "败犬女主太多了",
+    ],
+    "约会大作战": ["デート・ア・ライブ", "DateALive", "约会大作战"],
+    "SPY×FAMILY": [
+        "SPY×FAMILY", "SPYFAMILY", "スパイファミリー", "间谍过家家",
+    ],
+    "更衣人偶坠入爱河": [
+        "その着せ替え人形は恋をする", "着せ替え人形", "更衣人偶坠入爱河",
+        "MyDressUpDarling",
+    ],
+    "世界计划": ["プロジェクトセカイ", "プロセカ", "ProjectSekai", "世界计划"],
+    "我的青春恋爱物语果然有问题": [
+        "やはり俺の青春ラブコメはまちがっている。", "俺ガイル", "Oregairu",
+        "我的青春恋爱物语果然有问题",
+    ],
+    "龙王的工作": [
+        "りゅうおうのおしごと!", "りゅうおうのおしごと", "龙王的工作",
+    ],
+    "某科学的超电磁炮": [
+        "とある科学の超電磁砲", "とある科学の超電磁砲T",
+        "ToaruKagakuNoRailgun", "某科学的超电磁炮",
+    ],
+    "魔法禁书目录": [
+        "とある魔術の禁書目録", "ToaruMajutsuNoIndex", "魔法禁书目录",
+    ],
+    "青蛙军曹": ["ケロロ軍曹", "Keroro", "青蛙军曹"],
+    "妖精的尾巴": ["FAIRYTAIL", "FAIRY TAIL", "フェアリーテイル", "妖精的尾巴"],
+    "光之美少女": [
+        "プリキュア", "Precure", "名探偵プリキュア!", "キュアアルカナ・シャドウ",
+        "光之美少女",
+    ],
+    "Hololive": ["ホロライブ", "Hololive", "holoX"],
+    "永恒雷霆": ["エーテルゲイザー", "AetherGazer", "永恒雷霆"],
+    "第七史诗": ["EpicSeven", "エピックセブン", "第七史诗"],
+    "影之诗": ["シャドウバース", "Shadowverse", "影之诗"],
 }
 
 # ---------------------------------------------------------------- 角色
@@ -188,9 +247,10 @@ SOURCE_GROUPS: dict[str, list[str]] = {
 CHARACTER_GROUPS: dict[str, dict[str, list[str]]] = {
     "明日方舟": {
         "阿米娅": ["アーミヤ", "阿米娅"],
+        "谬因": ["謬因", "谬因"],
         "菈玛莲": ["ラケラマリン", "Laqeramaline", "菈玛莲"],
         "莫斯提马": ["モスティマ", "Mostima", "莫斯提马"],
-        "德克萨斯": ["テキサス", "Texas", "德克萨斯"],
+        "德克萨斯": ["テキサス", "Texas", "德克萨斯", "缄默德克萨斯"],
         "凯尔希": ["ケルシー", "Kal'tsit", "凯尔希"],
         "迷迭香": ["ロスモンティス", "Rosmontis", "迷迭香"],
         "提丰": ["ティフォン", "Typhon", "提丰"],
@@ -199,7 +259,7 @@ CHARACTER_GROUPS: dict[str, dict[str, list[str]]] = {
         "斯卡蒂": ["スカジ", "Skadi", "斯卡蒂"],
         "普瑞赛斯": ["プリースティス", "Priestess", "普瑞赛斯"],
         "特蕾西娅": ["テレジア", "Theresa", "特蕾西娅"],
-        "拉普兰德": ["ラップランド", "Lappland", "拉普兰德"],
+        "拉普兰德": ["ラップランド", "Lappland", "拉普兰德", "荒芜拉普兰德"],
         "温蒂": ["ウィーディ", "Weedy", "温蒂"],
         "能天使": ["エクシア", "Exusiai", "能天使"],
         "薄绿": ["ミント", "Mint", "薄绿"],
@@ -231,7 +291,7 @@ CHARACTER_GROUPS: dict[str, dict[str, list[str]]] = {
         "令": ["リィン", "Ling", "令"],
         "澄闪": ["澄闪"],
         "鸿雪": ["鸿雪"],
-        "安洁莉娜": ["アンジェリーナ", "Angelina", "安洁莉娜"],
+        "安洁莉娜": ["アンジェリーナ", "Angelina", "安洁莉娜", "予愿安洁莉娜"],
         "黑键": ["黑键"],
         "逻各斯": ["逻各斯"],
         "忍冬": ["忍冬"],
@@ -251,7 +311,10 @@ CHARACTER_GROUPS: dict[str, dict[str, list[str]]] = {
         "隐德来希": ["隐德来希"],
         "佩佩": ["佩佩"],
         "莎草": ["莎草"],
-        "阿斯卡纶": ["阿斯卡纶"],
+        "阿斯卡纶": ["アスカロン", "阿斯卡纶", "ascalon"],
+        "缠丸": ["マトイマル", "缠丸"],
+        "安赛尔": ["アンセル", "安赛尔"],
+        "灰喉": ["グレースロート", "灰喉"],
         "幽灵鲨": ["幽灵鲨"],
         "鞭刃": ["鞭刃"],
         "阿罗玛": ["アロマ", "Aroma", "阿罗玛"],
@@ -271,7 +334,7 @@ CHARACTER_GROUPS: dict[str, dict[str, list[str]]] = {
     },
     "蔚蓝档案": {
         "阿罗娜": ["アロナ", "Arona", "阿罗娜"],
-        "白子": ["シロコ", "Shiroko", "白子"],
+        "白子": ["シロコ", "Shiroko", "白子", "シロコ*テラー", "ShirokoTerror"],
         "星野": ["ホシノ", "Hoshino", "星野"],
         "爱丽丝": ["アリス", "Aris", "爱丽丝"],
         "优香": ["ユウカ", "Yuuka", "优香"],
@@ -287,7 +350,7 @@ CHARACTER_GROUPS: dict[str, dict[str, list[str]]] = {
         "日富美": ["ヒフミ", "Hifumi", "日富美"],
         "圣园未花": ["聖園ミカ", "圣园未花", "Mika"],
         "早濑优香": ["早瀬ユウカ", "早濑优香", "Yuuka"],
-        "龙华妃咲": ["竜華キサキ", "龙华妃咲", "Kisaki"],
+        "龙华妃咲": ["竜華キサキ", "龙华妃咲", "Kisaki", "キサキ"],
     },
     "原神": {
         "胡桃": ["フータオ", "HuTao", "胡桃"],
@@ -304,11 +367,15 @@ CHARACTER_GROUPS: dict[str, dict[str, list[str]]] = {
         "荧": ["蛍", "Lumine", "荧"],
         "派蒙": ["パイモン", "Paimon", "派蒙"],
         "申鹤": ["申鶴", "Shenhe", "申鹤"],
+        "可莉": ["クレー", "Klee", "可莉"],
+        "安柏": ["アンバー", "Amber", "安柏"],
+        "诺艾尔": ["ノエル", "Noelle", "诺艾尔"],
+        "琳妮特": ["リネット", "Lynette", "琳妮特"],
         "钟离": ["鍾離", "Zhongli", "钟离"],
     },
     "崩坏：星穹铁道": {
         "花火": ["花火", "Sparkle"],
-        "流萤": ["蛍", "ホタル", "Firefly", "流萤"],
+        "流萤": ["蛍", "ホタル", "Firefly", "流萤", "流螢"],
         "黄泉": ["黄泉", "Acheron"],
         "镜流": ["鏡流", "Jingliu", "镜流"],
         "卡芙卡": ["カフカ", "Kafka", "卡芙卡"],
@@ -330,11 +397,12 @@ CHARACTER_GROUPS: dict[str, dict[str, list[str]]] = {
         "忌炎": ["忌炎", "Jiyan"],
         "珂莱塔": ["カルロッタ", "Carlotta", "珂莱塔"],
         "椿": ["椿", "Camellya"],
+        "爱弥斯": ["Aemeath", "爱弥斯"],
         "折枝": ["折枝", "Zhezhi"],
         "相里要": ["相里要", "XiangliYao"],
     },
     "绝区零": {
-        "雅": ["雅", "Miyabi"],
+        "雅": ["雅", "Miyabi", "星見雅", "星见雅"],
         "朱鸢": ["朱鳶", "ZhuYuan", "朱鸢"],
         "青衣": ["青衣", "Qingyi"],
         "简": ["ジェーン", "Jane", "简"],
@@ -365,7 +433,10 @@ CHARACTER_GROUPS: dict[str, dict[str, list[str]]] = {
     "Fate/Grand Order": {
         "阿尔托莉雅": ["アルトリア", "Artoria", "阿尔托莉雅"],
         "玛修": ["マシュ", "Mash", "玛修"],
-        "伊莉雅": ["イリヤ", "Illya", "伊莉雅"],
+        "伊莉雅": [
+            "イリヤ", "Illya", "伊莉雅", "イリヤスフィール",
+            "イリヤスフィール・フォン・アインツベルン",
+        ],
         "远坂凛": ["遠坂凛", "RinTohsaka", "远坂凛"],
     },
     "BanG Dream!": {
@@ -430,7 +501,139 @@ CHARACTER_GROUPS: dict[str, dict[str, list[str]]] = {
         "青眼白龙": ["青眼の白龍", "青眼白龙", "BlueEyesWhiteDragon"],
         "黑魔导": ["ブラック・マジシャン", "黑魔导", "DarkMagician"],
     },
+    "魔女之旅": {
+        "伊蕾娜": ["イレイナ", "Elaina", "伊蕾娜"],
+    },
+    "SPY×FAMILY": {
+        "约尔": ["ヨル・フォージャー", "YorForger", "约尔"],
+        "阿尼亚": ["アーニャ", "AnyaForger", "阿尼亚"],
+        "黄昏": ["ロイド・フォージャー", "LoidForger", "黄昏"],
+    },
+    "鬼灭之刃": {
+        "蝴蝶忍": ["胡蝶しのぶ", "蝴蝶忍", "ShinobuKocho"],
+    },
+    "Hololive": {
+        "沙花叉克萝耶": ["沙花叉クロヱ", "Chloe", "沙花叉克萝耶"],
+    },
 }
+
+# 补充角色别名：把同一角色的中日英文写法、简称与皮肤写法并到一起。
+EXTRA_CHARACTERS: dict[str, dict[str, list[str]]] = {
+    "明日方舟": {
+        "夜魔": ["ナイトメア", "Nightmare"],
+        "柳千秋": ["柳儿"],
+        "格劳克斯": ["グラウコス", "Glaucus"],
+        "杜宾": ["ドーベルマン", "Dobermann"],
+        "芙兰卡": ["franka", "フランカ"],
+        "亚叶": ["フォリニック", "Folinic"],
+        "嘉维尔": ["ガヴィル", "Gavial"],
+        "娜斯提": ["ナスティ", "Nasti"],
+        "海霓": ["ルシーラ", "Lucilla"],
+        "克莱门莎": ["clementia", "クレメンティア", "Clementia"],
+        "菲亚梅塔": ["Fiammetta"],
+        "苏苏洛": ["Sussurro"],
+        "乌尔比安": ["Ulpianus"],
+    },
+    "明日方舟：终末地": {
+        "萤石": ["Fluorite"],
+        "赛希": ["Xaihi"],
+        "艾尔黛拉": ["Ardelia", "アルデリア"],
+        "伊冯": ["Yvonne"],
+        "乌列尔": ["Uriel"],
+        "余烬": ["Ember"],
+        "艾丝黛拉": ["Estella", "エステーラ"],
+    },
+    "蔚蓝档案": {
+        "下江コハル": ["コハル", "Koharu"],
+        "飞鸟马时": ["トキ", "飛鳥馬トキ", "AsumaToki"],
+        "樱井美代": ["桜井ミヨ"],
+        "才羽绿": ["才羽ミドリ", "Midori"],
+        "才羽桃井": ["才羽モモイ", "Momoi"],
+        "陆八魔アル": ["アル", "Aru", "陸八魔アル"],
+    },
+    "原神": {
+        "芭芭拉": ["barbara", "バーバラ", "Barbara"],
+        "瓦雷莎": ["Varesa", "ヴァレサ"],
+        "瑶瑶": ["yaoyao", "ヨォーヨ", "Yaoyao"],
+        "茜特菈莉": ["シトラリ", "Citlali"],
+        "珊瑚宫心海": ["珊瑚宮心海", "心海", "kokomi", "Kokomi"],
+    },
+    "崩坏：星穹铁道": {
+        "风堇": ["Hyacine", "ヒアンシー"],
+        "遐蝶": ["キャストリス", "Castorice"],
+        "黑塔": ["TheHerta", "Herta", "黒塔"],
+    },
+    "鸣潮": {
+        "赞妮": ["zani", "ザンニー", "Zani"],
+        "尤诺": ["Iuno"],
+    },
+    "碧蓝幻想": {
+        "维卡拉": ["Vikala", "ビカラ"],
+    },
+    "绝区零": {
+        "可琳": ["CorinWickes", "カリン・ウィクス", "Corin"],
+    },
+    "崩坏3": {
+        "爱莉希雅": ["Elysia", "エリシア"],
+        "希儿": ["ゼーレ・フェレライ", "Seele"],
+    },
+    "光之美少女": {
+        "露露卡": ["森亜るるか", "森亚露露卡"],
+    },
+    "孤独摇滚!": {
+        "伊地知虹夏": ["虹夏ちゃん", "虹夏"],
+        "后藤一里": ["ぼっちちゃん"],
+    },
+    "战双帕弥什": {
+        "赛琳娜": ["セレーナ"],
+    },
+    "碧蓝航线": {
+        "拉菲": ["ラフィー", "Laffey"],
+    },
+    "偶像大师": {
+        "橘ありす": ["橘爱丽丝"],
+    },
+    "少女前线": {
+        "AR15": ["STAR-15"],
+    },
+}
+
+for _source, _chars in EXTRA_CHARACTERS.items():
+    _target = CHARACTER_GROUPS.setdefault(_source, {})
+    for _label, _aliases in _chars.items():
+        _target[_label] = list(
+            dict.fromkeys(list(_target.get(_label, [])) + list(_aliases) + [_label])
+        )
+
+CHARACTER_GROUPS["蔚蓝档案"]["早濑优香"] = list(
+    dict.fromkeys(CHARACTER_GROUPS["蔚蓝档案"]["早濑优香"] + ["ユウカ", "优香"])
+)
+CHARACTER_GROUPS["蔚蓝档案"].pop("优香", None)
+CHARACTER_GROUPS["蔚蓝档案"]["圣园未花"] = list(
+    dict.fromkeys(CHARACTER_GROUPS["蔚蓝档案"]["圣园未花"] + ["ミカ", "未花"])
+)
+CHARACTER_GROUPS["蔚蓝档案"].pop("未花", None)
+CHARACTER_GROUPS["明日方舟"]["逻各斯"] = list(
+    dict.fromkeys(CHARACTER_GROUPS["明日方舟"]["逻各斯"] + ["ロゴス", "Logos"])
+)
+CHARACTER_GROUPS["明日方舟：终末地"]["汤汤"] = list(
+    dict.fromkeys(CHARACTER_GROUPS["明日方舟：终末地"]["汤汤"] + ["tangtang"])
+)
+CHARACTER_GROUPS["明日方舟：终末地"]["李织烟"] = list(
+    dict.fromkeys(CHARACTER_GROUPS["明日方舟：终末地"]["李织烟"] + ["LiZhiyan"])
+)
+CHARACTER_GROUPS["原神"]["优菈"] = list(
+    dict.fromkeys(CHARACTER_GROUPS["原神"].get("优菈", []) + ["エウルア", "Eula", "エウルア・ローレンス"])
+)
+CHARACTER_GROUPS["蔚蓝档案"]["陆八魔アル"] = list(
+    dict.fromkeys(CHARACTER_GROUPS["蔚蓝档案"].get("陆八魔アル", []) + ["アル", "Aru"])
+)
+CHARACTER_GROUPS["蔚蓝档案"]["星野"] = list(
+    dict.fromkeys(CHARACTER_GROUPS["蔚蓝档案"].get("星野", []) + ["小鳥遊ホシノ"])
+)
+CHARACTER_GROUPS["蔚蓝档案"]["芹香"] = list(
+    dict.fromkeys(CHARACTER_GROUPS["蔚蓝档案"].get("芹香", []) + ["黒見セリカ", "Serika"])
+)
 
 # ---------------------------------------------------------------- R18 与通用
 
@@ -451,7 +654,13 @@ R18_KEYWORDS = (
     "乳首", "NTR", "寝取", "レイプ", "乱交", "輪姦", "露出", "全裸", "裸体",
     "妊娠", "パイズリ", "足コキ", "手コキ", "潮吹", "触手", "調教", "陵辱",
     "アナル", "スパンキング", "ロリ", "loli", "ヘテロ", "腹ボコ", "絶頂",
-    "QOS", "BBC",
+    "QOS", "BBC", "相姦", "姦", "亀頭", "おまんこ", "まんこ", "ちんこ",
+    "ちんぽ", "ペニス", "ヴァギナ", "膣", "射精", "精子", "受精", "孕",
+    "顔射", "ぶっかけ", "オナニー", "自慰", "アクメ", "イカセ", "肉棒",
+    "陰部", "結合", "挿入", "ピストン", "痴漢", "セクハラ", "エロ",
+    "ヌード", "貧乳", "女攻め", "舐めたい", "愛液", "魅惑の乳", "種付け",
+    "手マン", "イラマ", "即堕ち", "コンドーム", "パンチラ", "輪チラ",
+    "凌辱", "ガングバング", "gangbang", "milf", "ショタ", "futanari",
 )
 
 OTHER_TERMS: dict[str, str] = {
@@ -498,12 +707,6 @@ OTHER_RULES: list[tuple[str, str, tuple[str, ...]]] = [
     ("画面元素", "姿势", (
         "ポーズ", "pose", "立ち姿", "座り", "寝そべり", "振り向き",
     )),
-    ("画面元素", "服装", (
-        "服装", "コスチューム", "衣装", "制服", "水着", "私服", "着物",
-        "浴衣", "ドレス", "メイド", "ナース", "セーラー服", "体操服",
-        "軍服", "スーツ", "ニーソ", "コート", "バニーガール", "バニー",
-        "パジャマ", "戦闘服", "レオタード",
-    )),
     ("画面元素", "背景", (
         "背景", "風景", "风景", "landscape", "scenery", "building",
     )),
@@ -529,6 +732,44 @@ OTHER_SUBGROUP_ORDER = [
     "文字语言", "长尾杂项",
 ]
 
+# ---------------------------------------------------------------- 服饰分类
+# 单独成类，按服装类型合并同义写法。
+DRESS_RULES: list[tuple[str, tuple[str, ...]]] = [
+    ("泳装", (
+        "水着", "泳装", "swimsuit", "ビキニ", "bikini", "スクール水着",
+        "スク水",
+    )),
+    ("制服", ("制服", "セーラー服", "ブレザー", "school uniform")),
+    ("女仆装", ("メイド", "女仆", "maid")),
+    ("兔女郎", (
+        "バニーガール", "バニー", "兔女郎", "bunny girl", "bunnygirl",
+    )),
+    ("和服", ("着物", "浴衣", "和服", "kimono", "yukata")),
+    ("婚纱", ("ウェディング", "婚纱", "wedding")),
+    ("护士服", ("ナース", "护士", "nurse")),
+    ("军装", ("軍服", "军装", "military uniform")),
+    ("运动服", (
+        "体操服", "運動服", "运动服", "ジャージ", "ブルマ", "レオタード",
+        "leotard", "jersey", "チアリーダー", "チアガール",
+    )),
+    ("便服", ("私服", "便服", "casual wear")),
+    ("丝袜", (
+        "ニーソ", "黒スト", "白スト", "パンスト", "丝袜", "stocking",
+        "thighhighs",
+    )),
+    ("礼服", ("ドレス", "礼服", "dress")),
+    ("外套", ("コート", "外套", "coat")),
+    ("其他服饰", (
+        "服装", "衣装", "コスチューム", "costume", "スーツ", "suit",
+        "チャイナ", "パジャマ", "戦闘服", "レインコート", "セーター",
+        "ニット", "croptop", "シャツ", "スカート", "パンツ", "ブラウス",
+        "ジャケット", "パーカー", "帽子", "手袋", "ブーツ", "リボン",
+        "ネクタイ", "チョーカー", "シスター",
+    )),
+]
+
+DRESS_LABELS = [label for label, _keys in DRESS_RULES]
+
 # ---------------------------------------------------------------- 构建索引
 
 
@@ -546,6 +787,10 @@ for _source, _chars in CHARACTER_GROUPS.items():
     for _chinese, _aliases in _chars.items():
         for _alias in set(_aliases) | {_chinese}:
             CHARACTERS[_norm(_alias)] = (_source, _chinese)
+
+CHARACTER_LABELS = {
+    label for _chars in CHARACTER_GROUPS.values() for label in _chars
+}
 
 TRANSLATIONS: dict[str, str] = {}
 for _key, _value in SOURCE_ALIASES.items():
@@ -568,6 +813,7 @@ SOURCE_COLORS = [
     "#c05a7a", "#6b7f3a", "#5d6bb0", "#a35d3d", "#3f8f8f",
 ]
 R18_COLOR = "#d9536f"
+DRESS_COLOR = "#b9823e"
 OTHER_COLOR = "#7a8699"
 
 
@@ -637,15 +883,51 @@ def source_for_tag(tag: str) -> str:
     return _suffix_source(tag)
 
 
+NAME_STOPWORDS = (
+    "effect", "効果", "エフェクト", "pixiv", "ロゴ", "文字", "背景", "構図",
+    "ポーズ", "衣装", "服装", "制服", "水着", "裸", "顔", "髪", "目線",
+    "漫画", "イラスト", "小説", "落書き", "練習", "模写", "版権", "オリジナル",
+    "fanart", "タグ", "tag", "头像", "壁紙", "素材", "差分", "詰め合わせ",
+    "まとめ", "表紙", "挿絵", "線画", "モノクロ", "カラー", "上色", "台词",
+    "中文", "翻訳", "翻译", "遠近", "集合", "立ち絵", "一枚絵", "基石",
+    "模组", "皮膚", "皮肤", "家具", "剧情", "关卡", "活动", "限定", "常驻",
+    "干员", "职业", "技能", "天赋", "档案", "语音", "立绘", "攻略", "考据",
+    "杂谈", "壁纸", "表情", "姿势", "音ゲー", "風紀", "学園", "姉妹",
+    "姐妹", "叔侄", "人以上", "人以下", "以上", "以下", "未満", "参加",
+    "企画", "投稿", "作品数", "users入り", "ブックマーク", "高評価",
+    "ランキング", "記念", "周年", "生誕祭", "誕生日",
+)
+
+
+def _looks_like_name(tag: str) -> bool:
+    """判断一个共现 Tag 是否像角色名，避免把说明性 Tag 收进角色。"""
+    text = str(tag or "").strip()
+    if not 2 <= len(text) <= 24:
+        return False
+    if any(char in text for char in ",，。.;；:：/\\|!！?？"):
+        return False
+    if text.count(" ") > 2:
+        return False
+    if re.search(r"\d+\s*さい", text):
+        return False
+    lowered = text.casefold()
+    if any(word in lowered for word in NAME_STOPWORDS):
+        return False
+    if dress_group_for(tag) or other_group_for(tag)[0] != "长尾杂项":
+        return False
+    return True
+
+
 def infer_tag_sources(works) -> dict[str, str]:
     """通过共现关系把没有括号后缀的角色 Tag 归到原作品。
 
-    只在某个原作品占比 >=85% 且至少出现 3 次时才推断，避免把通用 Tag
-    错归到作品下面。
+    只在某个原作品覆盖该 Tag 90% 以上、且至少出现 4 次时才推断，
+    并用名称特征过滤说明性 Tag，避免把通用内容错归成角色。
     """
     if not works:
         return {}
     counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    totals: dict[str, int] = defaultdict(int)
     for work in works:
         tags = [str(tag) for tag in getattr(work, "tags", []) if str(tag).strip()]
         sources = {source for tag in tags if (source := source_for_tag(tag))}
@@ -659,15 +941,16 @@ def infer_tag_sources(works) -> dict[str, str]:
                 continue
             if _PAREN_RE.match(tag):
                 continue
+            totals[tag] += 1
             for source in sources:
                 counts[tag][source] += 1
     inferred: dict[str, str] = {}
     for tag, per_source in counts.items():
-        total = sum(per_source.values())
-        if total < 3:
+        total = totals.get(tag, 0)
+        if total < 4 or not _looks_like_name(tag):
             continue
         source, source_count = max(per_source.items(), key=lambda item: item[1])
-        if source_count >= 3 and source_count / total >= 0.85:
+        if source_count >= 4 and source_count / total >= 0.9:
             inferred[tag] = source
     return inferred
 
@@ -684,6 +967,8 @@ def classify_tag(tag: str) -> tuple[str, str]:
     matched = _PAREN_RE.match(str(tag or "").strip())
     if matched:
         base = matched.group(1).strip()
+        if _is_r18(base):
+            return "R18", "R18"
         base_entry = CHARACTERS.get(_norm(base))
         if base_entry:
             return base_entry[0], "角色"
@@ -696,6 +981,8 @@ def classify_tag(tag: str) -> tuple[str, str]:
             return suffix_source, "角色"
     if _is_r18(tag):
         return "R18", "R18"
+    if dress_group_for(tag):
+        return "服饰", "服饰"
     return "其他", "其他"
 
 
@@ -728,6 +1015,16 @@ def other_group_for(tag: str) -> tuple[str, str]:
             if _match_key(norm_tag, key):
                 return subgroup, label
     return "长尾杂项", display_tag(tag)
+
+
+def dress_group_for(tag: str) -> str:
+    """把服饰类 Tag 归入对应服装分组，未命中返回空。"""
+    norm_tag = _norm(tag)
+    for label, keys in DRESS_RULES:
+        for key in keys:
+            if _match_key(norm_tag, key):
+                return label
+    return ""
 
 
 def _group_key(section: str, subgroup: str, key_label: str) -> str:
@@ -790,8 +1087,18 @@ def build_tag_sections(
             and _norm(tag) not in CATEGORY_OVERRIDES
         ):
             category, kind = inferred_sources[tag], "角色"
+        if category == "其他" and _norm(tag) not in CATEGORY_OVERRIDES:
+            matched = _PAREN_RE.match(tag)
+            if matched:
+                base = matched.group(1).strip()
+                base_source = inferred_sources.get(base, "")
+                if base_source:
+                    category, kind = base_source, "角色"
         if category == "R18":
             item = bucket("R18", "R18", _norm(tag), display_tag(tag))
+        elif category == "服饰":
+            label = dress_group_for(tag) or "其他服饰"
+            item = bucket("服饰", "服饰", label, label)
         elif category == "其他":
             subgroup, label = other_group_for(tag)
             key_label = tag if subgroup == "长尾杂项" else label
@@ -812,7 +1119,7 @@ def build_tag_sections(
     source_sections.update(
         item["section"]
         for item in groups.values()
-        if item["section"] not in ("R18", "其他")
+        if item["section"] not in ("R18", "其他", "服饰")
     )
     for section in source_sections:
         key = _group_key(section, "作品", "全部")
@@ -836,6 +1143,91 @@ def build_tag_sections(
             tag_group[tag] = key
             tag_section[tag] = section
 
+    # 同一原作品下高度共现的角色分组视为同一角色，合并成一个气泡。
+    if work_tag_sets:
+        character_keys = [
+            key
+            for key, item in groups.items()
+            if item["title"] == "角色" and item["section"] not in ("R18", "其他", "服饰")
+        ]
+        character_set = set(character_keys)
+        group_works: dict[str, set[int]] = {key: set() for key in character_keys}
+        pair_hits: dict[tuple[str, str], int] = defaultdict(int)
+        for index, tags in enumerate(work_tag_sets):
+            keys = {
+                key
+                for tag in tags
+                if (key := tag_group.get(tag)) in character_set
+            }
+            for key in keys:
+                group_works[key].add(index)
+            ordered = sorted(keys)
+            for left_index in range(len(ordered)):
+                for right_index in range(left_index + 1, len(ordered)):
+                    pair_hits[(ordered[left_index], ordered[right_index])] += 1
+
+        parent = {key: key for key in character_keys}
+
+        def find(key: str) -> str:
+            while parent[key] != key:
+                parent[key] = parent[parent[key]]
+                key = parent[key]
+            return key
+
+        def union(left: str, right: str) -> None:
+            root_left, root_right = find(left), find(right)
+            if root_left != root_right:
+                parent[root_right] = root_left
+
+        for (left, right), hits in pair_hits.items():
+            left_count = len(group_works[left])
+            right_count = len(group_works[right])
+            if min(left_count, right_count) < 10:
+                continue
+            if hits / min(left_count, right_count) < 0.95:
+                continue
+            left_label = groups[left]["label"]
+            right_label = groups[right]["label"]
+            if left_label == right_label:
+                continue
+            if min(len(left_label), len(right_label)) < 2:
+                continue
+            if left_label in CHARACTER_LABELS and right_label in CHARACTER_LABELS:
+                continue
+            union(left, right)
+
+        clusters: dict[str, list[str]] = defaultdict(list)
+        for key in character_keys:
+            clusters[find(key)].append(key)
+
+        def has_han(text: str) -> bool:
+            return any("\u4e00" <= char <= "\u9fff" for char in text)
+
+        for members in clusters.values():
+            if len(members) < 2:
+                continue
+
+            def rank(key: str) -> tuple:
+                label = groups[key]["label"]
+                return (
+                    0 if label in CHARACTER_LABELS else 1,
+                    0 if has_han(label) else 1,
+                    -len(group_works[key]),
+                    len(label),
+                )
+
+            canonical = min(members, key=rank)
+            base = groups[canonical]
+            for key in members:
+                if key == canonical:
+                    continue
+                other = groups.pop(key)
+                base["tags"].extend(other["tags"])
+                base["members"].extend(other["members"])
+                for tag in other["tags"]:
+                    tag_group[tag] = canonical
+            base["tags"] = list(dict.fromkeys(base["tags"]))
+
     key_counts = {key: 0 for key in groups}
     section_counts: dict[str, int] = defaultdict(int)
     section_titles = {item["section"] for item in groups.values()}
@@ -851,7 +1243,7 @@ def build_tag_sections(
                     seen_keys.add(key)
                     seen_sections.add(groups[key]["section"])
                 section = tag_section.get(tag)
-                if section and section not in ("R18", "其他"):
+                if section and section not in ("R18", "其他", "服饰"):
                     has_source = True
             for key in seen_keys:
                 key_counts[key] += 1
@@ -874,7 +1266,7 @@ def build_tag_sections(
         works_total = sum(
             section_counts.get(title, 0)
             for title in section_titles
-            if title not in ("R18", "其他")
+            if title not in ("R18", "其他", "服饰")
         )
     for section, key in all_keys.items():
         key_counts[key] = section_counts.get(section, key_counts.get(key, 0))
@@ -910,7 +1302,10 @@ def build_tag_sections(
         )
 
     sections: list[dict] = []
-    sources = [title for title in section_titles if title not in ("R18", "其他")]
+    sources = [
+        title for title in section_titles
+        if title not in ("R18", "其他", "服饰")
+    ]
     sources.sort(key=lambda title: (-section_counts.get(title, 0), title))
     work_groups: list[dict] = []
     for source in sources:
@@ -946,7 +1341,11 @@ def build_tag_sections(
                 "groups": work_groups,
             }
         )
-    for title, color, kind in (("R18", R18_COLOR, "r18"), ("其他", OTHER_COLOR, "other")):
+    for title, color, kind in (
+        ("服饰", DRESS_COLOR, "dress"),
+        ("R18", R18_COLOR, "r18"),
+        ("其他", OTHER_COLOR, "other"),
+    ):
         items = [item for item in groups.values() if item["section"] == title]
         if not items:
             continue
@@ -969,6 +1368,8 @@ def build_tag_sections(
 def _clean_group(section: str, group: str) -> str:
     if section == "R18":
         return "R18"
+    if section == "服饰":
+        return dress_group_for(group) or "其他服饰"
     if section == "其他":
         return "其他"
     return group if group in ("作品", "角色") else "作品"
