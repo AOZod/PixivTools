@@ -151,7 +151,9 @@ class TagFlowCanvas(QWidget):
                     if child.key:
                         entry.child_keys.append(child.key)
         self.collapsed &= titles
-        self.collapsed |= titles - self._known_sections
+        for title in titles - self._known_sections:
+            if self._kinds.get(title) != "works":
+                self.collapsed.add(title)
         self._known_sections = titles
         self._last_width = -1
         self.relayout()
@@ -233,8 +235,21 @@ class TagFlowCanvas(QWidget):
                 header_rect = QRect(margin, y, content_width, header_height)
 
                 if kind == "works":
-                    draw_items.append(("header", section, header_rect, QRect(), QRect(), None))
+                    expanded = self._section_expanded(title)
+                    tri_rect = QRect(margin + 2, y + (header_height - 18) // 2, 18, 18)
+                    draw_items.append(("header", section, header_rect, tri_rect, QRect(), None))
+                    header_hits.append(
+                        {
+                            "title": title,
+                            "rect": header_rect,
+                            "pill": QRect(),
+                            "entry": None,
+                        }
+                    )
                     y += header_height
+                    if not expanded:
+                        y += 2
+                        continue
                     x = margin
                     for entry in entries:
                         x, y = self._place_chip(
@@ -381,23 +396,21 @@ class TagFlowCanvas(QWidget):
                 if not rect.intersects(clip):
                     continue
                 title = str(section.get("title") or "")
-                is_works = str(section.get("kind") or "") == "works"
-                if not is_works:
-                    expanded = self._section_expanded(title)
-                    painter.setFont(self._sub_font)
-                    painter.setPen(QPen(QColor("#8a93a0")))
-                    painter.drawText(
-                        tri_rect,
-                        Qt.AlignmentFlag.AlignCenter,
-                        "▾" if expanded else "▸",
-                    )
+                expanded = self._section_expanded(title)
+                painter.setFont(self._sub_font)
+                painter.setPen(QPen(QColor("#8a93a0")))
+                painter.drawText(
+                    tri_rect,
+                    Qt.AlignmentFlag.AlignCenter,
+                    "▾" if expanded else "▸",
+                )
                 painter.setFont(self._header_font)
                 if all_entry is not None and pill_rect.isValid():
                     self._paint_chip(painter, all_entry, pill_rect, colors)
                 else:
                     painter.setPen(QPen(QColor("#1f2329")))
                     painter.drawText(
-                        rect.adjusted(4 if is_works else 24, 0, -110, 0),
+                        rect.adjusted(24, 0, -110, 0),
                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                         title,
                     )
@@ -483,7 +496,11 @@ class TagFlowCanvas(QWidget):
             self.setToolTip(entry.tooltip())
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         elif self._header_at(point):
-            self.setToolTip("点击标题筛选该作品；点左侧三角展开角色")
+            header = self._header_at(point)
+            kind = self._kinds.get(str(header.get("title") or ""), "")
+            self.setToolTip(
+                "点击折叠/展开原作品" if kind == "works" else "点击展开/折叠分类"
+            )
             self.setCursor(Qt.CursorShape.PointingHandCursor)
         else:
             self.setToolTip("")
