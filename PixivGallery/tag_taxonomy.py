@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import pickle
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -207,7 +208,6 @@ SOURCE_GROUPS: dict[str, list[str]] = {
     "魔卡少女樱": [
         "魔卡少女樱", "カードキャプターさくら", "CardcaptorSakura", "CCS",
     ],
-    "MIYUのアトリエ": ["MIYUのアトリエ", "MiyuAtelier", "MIYUのあとりえ"],
     "请问您今天要来点兔子吗": [
         "ご注文はうさぎですか?", "ご注文はうさぎですか", "ごちうさ",
         "Gochiusa", "请问您今天要来点兔子吗",
@@ -1104,6 +1104,43 @@ DRESS_RULES: list[tuple[str, tuple[str, ...]]] = [
 
 DRESS_LABELS = [label for label, _keys in DRESS_RULES]
 
+
+def _prepare_keys(keys) -> tuple[tuple[str, bool], ...]:
+    prepared = []
+    for key in keys:
+        word = str(key).casefold().strip()
+        if word:
+            prepared.append((word, word.isascii()))
+    return tuple(prepared)
+
+
+OTHER_RULES_NORM = [
+    (subgroup, label, _prepare_keys(keys))
+    for subgroup, label, keys in OTHER_RULES
+]
+DRESS_RULES_NORM = [
+    (label, _prepare_keys(keys)) for label, keys in DRESS_RULES
+]
+R18_KEYWORDS_NORM = _prepare_keys(R18_KEYWORDS)
+
+
+def _contains_key(text: str, word: str, ascii_word: bool) -> bool:
+    if not ascii_word:
+        return word in text
+    start = 0
+    while True:
+        index = text.find(word, start)
+        if index < 0:
+            return False
+        before = text[index - 1] if index > 0 else " "
+        end = index + len(word)
+        after = text[end] if end < len(text) else " "
+        if not (before.isascii() and before.isalnum()) and not (
+            after.isascii() and after.isalnum()
+        ):
+            return True
+        start = index + 1
+
 # ---------------------------------------------------------------- 构建索引
 
 
@@ -1135,6 +1172,13 @@ for _key in R18_TAGS:
     TRANSLATIONS.setdefault(_norm(_key), _key)
 for _key, _value in OTHER_TERMS.items():
     TRANSLATIONS[_norm(_key)] = _value
+try:
+    from tag_translations_extra import EXTRA_TRANSLATIONS as _EXTRA_TRANSLATIONS
+except Exception:
+    _EXTRA_TRANSLATIONS = {}
+for _key, _value in _EXTRA_TRANSLATIONS.items():
+    if _value:
+        TRANSLATIONS[_norm(_key)] = str(_value)
 
 R18_KEYS = {_norm(item) for item in R18_TAGS}
 _BASE_TRANSLATIONS = dict(TRANSLATIONS)
@@ -1178,12 +1222,8 @@ def _is_r18(tag: str) -> bool:
     if key in R18_KEYS:
         return True
     lowered = str(tag or "").casefold()
-    for keyword in R18_KEYWORDS:
-        word = keyword.casefold()
-        if word.isascii():
-            if _match_key(lowered, word):
-                return True
-        elif word in lowered:
+    for word, ascii_word in R18_KEYWORDS_NORM:
+        if _contains_key(lowered, word, ascii_word):
             return True
     return False
 
@@ -1272,15 +1312,40 @@ def infer_tag_sources(works) -> dict[str, str]:
         return {}
     counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     totals: dict[str, int] = defaultdict(int)
+    source_cache: dict[str, str] = {}
+    character_cache: dict[str, tuple[str, str] | None] = {}
+    name_cache: dict[str, bool] = {}
+    r18_cache: dict[str, bool] = {}
+
+    def tag_source(tag: str) -> str:
+        if tag not in source_cache:
+            source_cache[tag] = source_for_tag(tag)
+        return source_cache[tag]
+
+    def tag_character(tag: str):
+        if tag not in character_cache:
+            character_cache[tag] = CHARACTERS.get(_norm(tag))
+        return character_cache[tag]
+
+    def tag_is_name(tag: str) -> bool:
+        if tag not in name_cache:
+            name_cache[tag] = _looks_like_name(tag)
+        return name_cache[tag]
+
+    def tag_is_r18(tag: str) -> bool:
+        if tag not in r18_cache:
+            r18_cache[tag] = _is_r18(tag)
+        return r18_cache[tag]
+
     for work in works:
         tags = [str(tag) for tag in getattr(work, "tags", []) if str(tag).strip()]
         sources: set[str] = set()
         for tag in tags:
-            source = source_for_tag(tag)
+            source = tag_source(tag)
             if source:
                 sources.add(source)
                 continue
-            character = CHARACTERS.get(_norm(tag))
+            character = tag_character(tag)
             if character:
                 sources.add(character[0])
         if not sources:
@@ -1289,11 +1354,11 @@ def infer_tag_sources(works) -> dict[str, str]:
             key = _norm(tag)
             if not key or key in GENERIC_TAGS:
                 continue
-            if key in SOURCE_ALIASES or key in CHARACTERS or _is_r18(tag):
+            if key in SOURCE_ALIASES or key in CHARACTERS or tag_is_r18(tag):
                 continue
             matched = _PAREN_RE.match(tag)
             name = matched.group(1).strip() if matched else tag
-            if not _looks_like_name(name):
+            if not tag_is_name(name):
                 continue
             totals[tag] += 1
             for source in sources:
@@ -1370,11 +1435,13 @@ def other_group_for(tag: str) -> tuple[str, str]:
         return "数据标记", "Pixiv活动"
     if "novelai" in norm_tag or "novalai" in norm_tag:
         return "AI", "AI生成"
+    if tag == "MIYUのアトリエ":
+        return "数据标记", "作者标签"
     if tag in ("头像", "壁纸"):
         return "数据标记", "其他标记"
-    for subgroup, label, keys in OTHER_RULES:
-        for key in keys:
-            if _match_key(norm_tag, key):
+    for subgroup, label, keys in OTHER_RULES_NORM:
+        for word, ascii_word in keys:
+            if _contains_key(norm_tag, word, ascii_word):
                 return subgroup, label
     return "长尾杂项", display_tag(tag)
 
@@ -1382,9 +1449,9 @@ def other_group_for(tag: str) -> tuple[str, str]:
 def dress_group_for(tag: str) -> str:
     """把服饰类 Tag 归入对应服装分组，未命中返回空。"""
     norm_tag = _norm(tag)
-    for label, keys in DRESS_RULES:
-        for key in keys:
-            if _match_key(norm_tag, key):
+    for label, keys in DRESS_RULES_NORM:
+        for word, ascii_word in keys:
+            if _contains_key(norm_tag, word, ascii_word):
                 return label
     return ""
 
@@ -1788,6 +1855,53 @@ def save_overrides(path: str | Path, data: dict) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, path)
+
+
+TAG_CACHE_VERSION = 1
+
+
+def load_sections_cache(path: str | Path, key: tuple):
+    """读取 Tag 分组缓存；键不匹配时返回 None。"""
+    try:
+        with Path(path).open("rb") as handle:
+            payload = pickle.load(handle)
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("version") != TAG_CACHE_VERSION or payload.get("key") != key:
+        return None
+    sections = payload.get("sections")
+    inferred = payload.get("inferred")
+    if not isinstance(sections, list) or not isinstance(inferred, dict):
+        return None
+    return sections, inferred
+
+
+def save_sections_cache(
+    path: str | Path,
+    key: tuple,
+    sections: list[dict],
+    inferred: dict[str, str],
+) -> None:
+    try:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        with tmp.open("wb") as handle:
+            pickle.dump(
+                {
+                    "version": TAG_CACHE_VERSION,
+                    "key": key,
+                    "sections": sections,
+                    "inferred": inferred,
+                },
+                handle,
+                protocol=pickle.HIGHEST_PROTOCOL,
+            )
+        os.replace(tmp, path)
+    except Exception:
+        pass
 
 
 def _has_cjk(text: str) -> bool:

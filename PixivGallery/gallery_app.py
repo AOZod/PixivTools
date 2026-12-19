@@ -13,6 +13,7 @@ import struct
 import sys
 import time
 import traceback
+import zlib
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -125,6 +126,8 @@ from tag_taxonomy import (
     import_tags_csv,
     infer_tag_sources,
     load_overrides,
+    load_sections_cache,
+    save_sections_cache,
     save_overrides,
     translation_for,
 )
@@ -137,10 +140,11 @@ FAV_ROLE = int(Qt.ItemDataRole.UserRole) + 3
 DAILY_VERSION = 1
 DAILY_FILE = CONFIG_DIR / "daily_random.json"
 TAG_OVERRIDES_FILE = CONFIG_DIR / "tag_overrides.json"
+TAG_SECTIONS_CACHE = CONFIG_DIR / "tag_sections_cache.pkl"
 DAILY_CARD_COUNT = 10
 DAILY_PICK_LIMIT = 5
 INFO_CARD_MAX_WORKS = 20
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.7.0"
 
 _CRASH_LOG_HANDLE = None
 _QT_MESSAGE_HANDLER = None
@@ -423,6 +427,22 @@ class ScanWorker(QThread):
         else:
             index = {}
         self.done.emit(works, index)
+
+
+class IndexWorker(QThread):
+    """后台读取索引并转换成作品对象，避免启动时阻塞界面。"""
+
+    done = Signal(object, list, dict)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+    def run(self) -> None:
+        data = load_library_index()
+        if not isinstance(data, dict):
+            self.done.emit(None, [], {})
+            return
+        self.done.emit(data, index_works(data), index_favorites(data))
 
 
 # ---------------------------------------------------------------- 缩略图
@@ -1919,6 +1939,8 @@ class MainWindow(QMainWindow):
         self.tag_expanded = True
         self.sort_key = "date_desc"
         self.worker: ScanWorker | None = None
+        self.startup_worker: IndexWorker | None = None
+        self._startup_index: dict | None = None
         self.scan_mode = "library"
         self.scan_incremental = False
         self._index_ready = False
@@ -1930,7 +1952,7 @@ class MainWindow(QMainWindow):
         self._thumb_cache: dict[str, QImage] = {}
         self._loaded_order: list[str] = []
         self._populate_timer = QTimer(self)
-        self._populate_timer.setInterval(0)
+        self._populate_timer.setInterval(10)
         self._populate_timer.timeout.connect(self._populate_step)
         self._populate_works: list[Work] = []
         self._populate_index = 0
@@ -2276,6 +2298,8 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- 数据加载
 
     def startup_load(self) -> None:
+        if self.startup_worker and self.startup_worker.isRunning():
+            return
         if not self.config.library_roots:
             self.works = []
             self.filtered = []
@@ -2284,21 +2308,34 @@ class MainWindow(QMainWindow):
             self.show_empty("还没有图库", "添加一个包含作品文件夹的图库路径开始浏览", "添加图库路径")
             self.update_status()
             return
-        cached = load_library_index()
-        if cached and self._index_matches(cached):
-            works = index_works(cached)
-            self.favorites_index = index_favorites(cached)
-            self._index_ready = True
-            apply_favorite_state(works, self.favorites_index)
-            self.library_works = works
-            self.set_source(works)
-            if self.config.background_refresh:
-                self.start_background_refresh(cached)
-            else:
-                self.status_label.setText("已从本地索引加载 %d 个作品" % len(works))
-            self._schedule_daily_auto_open()
+        self.startup_worker = IndexWorker(self)
+        self.startup_worker.done.connect(self.on_startup_index_ready)
+        self.startup_worker.finished.connect(self.on_startup_worker_finished)
+        self.status_label.setText("正在加载图库…")
+        self.startup_worker.start()
+
+    def on_startup_index_ready(self, data, works: list[Work], index: dict[str, set[str]]) -> None:
+        if not isinstance(data, dict) or not self._index_matches(data):
+            self.start_library_scan()
             return
-        self.start_library_scan()
+        self._startup_index = data
+        self.favorites_index = index
+        self._index_ready = True
+        apply_favorite_state(works, self.favorites_index)
+        self.library_works = works
+        self.set_source(works)
+        cached = self._startup_index
+        self._startup_index = None
+        if self.config.background_refresh and cached:
+            self.start_background_refresh(cached)
+        else:
+            self.status_label.setText("已从本地索引加载 %d 个作品" % len(works))
+        self._schedule_daily_auto_open()
+
+    def on_startup_worker_finished(self) -> None:
+        if self.startup_worker:
+            self.startup_worker.deleteLater()
+            self.startup_worker = None
 
     def _index_matches(self, data: dict) -> bool:
         roots = [os.path.normpath(str(root)) for root in (data.get("library_roots") or [])]
@@ -2339,6 +2376,14 @@ class MainWindow(QMainWindow):
             )
             for work in works
         )
+
+    @staticmethod
+    def _tag_digest(works: list[Work]) -> int:
+        value = 0
+        for work in works:
+            data = ("\x1f".join(work.tags) + "\x1e" + work.key).encode("utf-8", "ignore")
+            value = zlib.crc32(data, value)
+        return value
 
     def _save_index(self) -> None:
         if not self._index_ready or not self.config.library_roots:
@@ -2523,8 +2568,25 @@ class MainWindow(QMainWindow):
         self.author_list.blockSignals(False)
 
         self.tag_list.clear()
-        inferred = infer_tag_sources(self.works)
-        sections = build_tag_sections(tags, inferred, work_tag_sets)
+        try:
+            overrides_mtime = TAG_OVERRIDES_FILE.stat().st_mtime_ns
+        except OSError:
+            overrides_mtime = 0
+        cache_key = (
+            APP_VERSION,
+            self.mode,
+            len(self.works),
+            overrides_mtime,
+            tuple(sorted(blocked)),
+            self._tag_digest(self.works),
+        )
+        cached = load_sections_cache(TAG_SECTIONS_CACHE, cache_key)
+        if cached is not None:
+            sections, inferred = cached
+        else:
+            inferred = infer_tag_sources(self.works)
+            sections = build_tag_sections(tags, inferred, work_tag_sets)
+            save_sections_cache(TAG_SECTIONS_CACHE, cache_key, sections, inferred)
         self._tag_counts = dict(tags)
         self._tag_inferred = dict(inferred)
         self._tag_sections = sections
@@ -3086,7 +3148,7 @@ class MainWindow(QMainWindow):
             self.request_visible_thumbs()
             return
         start = self._populate_index
-        end = min(len(works), start + 120)
+        end = min(len(works), start + 320)
         self.grid.setUpdatesEnabled(False)
         try:
             for work in works[start:end]:
@@ -3867,6 +3929,9 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------------- 状态
 
     def closeEvent(self, event) -> None:
+        if self.startup_worker and self.startup_worker.isRunning():
+            self.startup_worker.requestInterruption()
+            self.startup_worker.wait(5000)
         if self.worker and self.worker.isRunning():
             self.worker.requestInterruption()
             self.worker.wait(2000)
