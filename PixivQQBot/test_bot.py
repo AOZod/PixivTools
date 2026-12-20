@@ -526,6 +526,52 @@ class BotFlowTest(unittest.TestCase):
         self.assertEqual(len(self.fake.actions("send_private_forward_msg")), 1)
         self.assertEqual(self.fake.actions("send_group_forward_msg"), [])
 
+    def private_event(self, text: str, qq: int = 1001, message_id: int | None = None):
+        if message_id is None:
+            self.counter += 1
+            message_id = self.counter
+        return {
+            "post_type": "message",
+            "message_type": "private",
+            "user_id": qq,
+            "self_id": 10000,
+            "message_id": message_id,
+            "sender": {"user_id": qq, "nickname": "昵称%d" % qq},
+            "message": [{"type": "text", "data": {"text": text}}],
+        }
+
+    def test_private_help(self):
+        self.service.handle_event(self.private_event("/help", qq=1001))
+        calls = self.fake.actions("send_private_msg")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1]["user_id"], 1001)
+        text = message_text(calls[0])
+        self.assertIn("Pixiv 群每日翻牌", text)
+        self.assertIn("/flip 3", text)
+        self.assertIn("/board", text)
+        self.assertEqual(self.fake.actions("send_group_msg"), [])
+        self.assertEqual(self.store.summary(), (0, 0))
+
+        # 重复的私信消息事件只回复一次
+        self.fake.reset()
+        event = self.private_event("帮助", qq=1002, message_id=5555)
+        self.service.handle_event(event)
+        self.service.handle_event(event)
+        self.assertEqual(len(self.fake.actions("send_private_msg")), 1)
+
+        # 私信发送翻牌命令不占牌，只提示到群内使用
+        self.fake.reset()
+        self.service.handle_event(self.private_event("/flip 3", qq=1003))
+        calls = self.fake.actions("send_private_msg")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("请在服务群内", message_text(calls[0]))
+        self.assertEqual(self.store.summary(), (0, 0))
+
+        # 私信普通聊天不响应
+        self.fake.reset()
+        self.service.handle_event(self.private_event("你好", qq=1004))
+        self.assertEqual(self.fake.calls, [])
+
     def test_service_uses_updated_token_without_restart(self):
         self.service.handle_event(self.event("/help"))
         self.assertEqual(self.fake.actions("send_group_msg")[0][2], "Bearer secret-token")

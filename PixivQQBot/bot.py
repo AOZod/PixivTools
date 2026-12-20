@@ -28,7 +28,7 @@ AT_RE = re.compile(r"\[CQ:at,qq=([^,\]]+)(?:,[^\]]*)?\]")
 
 HELP_TEXT = (
     "【Pixiv 群每日翻牌】\n"
-    "使用方式：@机器人 + 指令\n"
+    "使用方式：群内 @机器人 + 指令，或私信机器人发送 /help\n"
     "/help            显示全部指令\n"
     "/flip            随机翻一张，默认私信\n"
     "/flip 3          指定翻 3 号牌\n"
@@ -229,7 +229,11 @@ class DailyBotService:
     def _handle_event(self, payload: dict) -> None:
         if not isinstance(payload, dict) or payload.get("post_type") != "message":
             return
-        if payload.get("message_type") != "group":
+        message_type = payload.get("message_type")
+        if message_type == "private":
+            self._handle_private(payload)
+            return
+        if message_type != "group":
             return
         try:
             group_id = int(payload.get("group_id") or 0)
@@ -269,6 +273,32 @@ class DailyBotService:
             self._handle_resend(group_id, qq, name, mode)
         elif command == "help":
             self._reply(group_id, HELP_TEXT % self.config.slot_count)
+
+    def _handle_private(self, payload: dict) -> None:
+        try:
+            sender = payload.get("sender") or {}
+            qq = int(payload.get("user_id") or sender.get("user_id") or 0)
+            self_id = int(payload.get("self_id") or 0)
+        except (TypeError, ValueError):
+            return
+        if not qq:
+            return
+        if self_id and qq == self_id:
+            return
+        if self_id and not self.bot_qq:
+            self.bot_qq = self_id
+        message_id = payload.get("message_id")
+        if message_id is not None and not self._first_time("private:%s:%s" % (qq, message_id)):
+            return
+        text, _mode = split_mode(extract_text(payload))
+        command, _slot = parse_command(text)
+        if command == "help":
+            self._reply_private(qq, HELP_TEXT % self.config.slot_count)
+        elif command in ("flip", "board", "resend"):
+            self._reply_private(
+                qq,
+                "翻牌、查看牌面和补发作品请在服务群内 @机器人 使用；发送 /help 查看全部说明。",
+            )
 
     def _first_time(self, message_id) -> bool:
         key = str(message_id)
@@ -433,6 +463,12 @@ class DailyBotService:
             self._client().send_group_text(group_id, text)
         except OneBotError as exc:
             self.log("群消息发送失败：%s" % exc)
+
+    def _reply_private(self, qq: int, text: str) -> None:
+        try:
+            self._client().send_private_text(qq, text)
+        except OneBotError as exc:
+            self.log("私信消息发送失败：%s" % exc)
 
     def _work_info(self, work: Work, slot: int) -> str:
         lines = ["【每日随机作品】第 %d 号牌" % slot, ""]
