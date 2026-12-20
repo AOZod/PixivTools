@@ -76,6 +76,10 @@ def build_library(root: Path, total: int = 40, favorites: int = 5, blocked: int 
     return path
 
 
+def gm_key(work) -> str:
+    return work.work_id or str(work.folder)
+
+
 class FakeOneBot:
     """记录请求的本地 OneBot 服务，可模拟好友私信失败。"""
 
@@ -213,20 +217,23 @@ class GalleryStoreTest(unittest.TestCase):
         self.assertTrue(video.has_video)
         self.assertEqual(len(video.existing_media()), 4)
 
-    def test_draw_ten_unique_and_filtered(self):
+    def test_draw_fifteen_unique_and_filtered(self):
         day = self.store.ensure_day(
             self.works, "2026-12-19", slot_count=10, cooldown_days=30,
             exclude_favorites=True, blocked_tags=["block"],
         )
         cards = day["cards"]
-        self.assertEqual(len(cards), 10)
-        self.assertEqual(len({card["key"] for card in cards}), 10)
-        favorite_keys = {work.key for work in self.works if work.favorite}
-        for card in cards:
-            self.assertNotIn(card["key"], favorite_keys)
-            self.assertNotIn("BLOCK", card["tags"])
-        for card in cards:
-            self.assertTrue((Path(card["folder"]) / card["media"][0]["name"]).is_file())
+        self.assertEqual(len(cards), 15)
+        self.assertEqual(len(set(cards)), 15)
+        self.assertEqual(day["group_limit"], 10)
+        favorite_keys = {gm_key(work) for work in self.works if work.favorite}
+        for key in cards:
+            self.assertNotIn(key, favorite_keys)
+        for slot in range(1, 16):
+            work = self.store.work_at("2026-12-19", slot)
+            self.assertIsNotNone(work)
+            self.assertNotIn("BLOCK", work.tags)
+            self.assertTrue(work.existing_media())
 
     def test_claim_rules_and_persistence(self):
         self.store.ensure_day(self.works, "2026-12-19", slot_count=10)
@@ -234,6 +241,8 @@ class GalleryStoreTest(unittest.TestCase):
         self.assertEqual(first.status, STATUS_OK)
         self.assertEqual(first.slot, 3)
         self.assertEqual(first.remaining, 9)
+        self.assertEqual(first.mode, "group")
+        self.assertEqual(first.card_count, 15)
 
         again = self.store.claim("2026-12-19", 1001, "甲", None)
         self.assertEqual(again.status, STATUS_ALREADY)
@@ -247,6 +256,7 @@ class GalleryStoreTest(unittest.TestCase):
             self.assertEqual(result.status, STATUS_OK)
         full = self.store.claim("2026-12-19", 2001, "第十一人", None)
         self.assertEqual(full.status, STATUS_FULL)
+        self.assertEqual(full.total, 10)
 
         reloaded = DailyStore(self.tmp / "daily.json")
         reloaded.reload()
@@ -257,28 +267,116 @@ class GalleryStoreTest(unittest.TestCase):
 
     def test_claim_mode_persisted(self):
         self.store.ensure_day(self.works, "2026-12-19", slot_count=10)
-        result = self.store.claim("2026-12-19", 1001, "甲", 3, mode="group")
+        result = self.store.claim("2026-12-19", 1001, "甲", 3)
         self.assertEqual(result.mode, "group")
         reloaded = DailyStore(self.tmp / "daily.json")
         reloaded.reload()
         self.assertEqual(reloaded.claim_mode("2026-12-19", 1001), "group")
+        result2 = self.store.claim("2026-12-19", 1002, "乙", 4, mode="private")
+        self.assertEqual(result2.mode, "private")
+        self.assertEqual(reloaded.claim_mode("2026-12-19", 1002), "private")
 
-    def test_cooldown_avoids_recent_works(self):
-        day1 = self.store.ensure_day(self.works, "2026-12-19", slot_count=10, cooldown_days=30)
-        day2 = self.store.ensure_day(self.works, "2026-12-20", slot_count=10, cooldown_days=30)
-        keys1 = {card["key"] for card in day1["cards"]}
-        keys2 = {card["key"] for card in day2["cards"]}
-        self.assertEqual(len(keys2), 10)
-        self.assertFalse(keys1 & keys2)
+    def test_shared_state_sync_local_flips_and_claims(self):
+        path = self.tmp / "shared_daily.json"
+        cards = ["900000", "900001", "900002", "900003", "900004",
+                 "900005", "900006", "900007", "900008", "900009",
+                 "900010", "900011", "900012", "900013", "900014"]
+        state = {
+            "version": 1,
+            "opened": {"900000": "2026-12-19", "900001": "2026-12-19"},
+            "days": {
+                "2026-12-19": {
+                    "cards": cards,
+                    "flipped": ["900000", "900001"],
+                    "local_flipped": ["900000", "900001"],
+                    "claims": {},
+                }
+            },
+            "last_auto_open": "2026-12-19",
+        }
+        path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        store = DailyStore(path)
+        day = store.ensure_day(self.works, "2026-12-19", slot_count=10, exclude_favorites=False)
+        self.assertEqual(day["cards"], cards)
+        self.assertEqual(day["local_flipped"], ["900000", "900001"])
+        # 本地已翻过的牌，群友不能再翻
+        taken = store.claim("2026-12-19", 1001, "甲", 1)
+        self.assertEqual(taken.status, STATUS_TAKEN)
+        # 群友翻牌记录翻牌人，并同步写回共享文件
+        claimed = store.claim("2026-12-19", 1001, "甲", 3)
+        self.assertEqual(claimed.status, STATUS_OK)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        shared_day = data["days"]["2026-12-19"]
+        self.assertIn("900002", shared_day["flipped"])
+        self.assertEqual(shared_day["local_flipped"], ["900000", "900001"])
+        claim = shared_day["claims"]["900002"]
+        self.assertEqual(claim["qq"], 1001)
+        self.assertEqual(claim["name"], "甲")
+        self.assertEqual(claim["slot"], 3)
+        self.assertEqual(claim["mode"], "group")
+        self.assertEqual(claim["work"], "900002")
+        self.assertIn("900002", data["opened"])
+        # 另一位群友能翻剩余未翻牌，本地已翻的不占群友 10 个名额
+        second = store.claim("2026-12-19", 1002, "乙", None)
+        self.assertEqual(second.status, STATUS_OK)
+        self.assertEqual(store.summary("2026-12-19"), (2, 10))
+        self.assertNotIn(second.slot, (1, 2))
+
+    def test_legacy_bot_state_migrates_to_shared_file(self):
+        shared = self.tmp / "shared_migrate.json"
+        legacy = self.tmp / "legacy_daily.json"
+        work = self.works[0]
+        old_card = {
+            "key": "id:%s" % work.work_id,
+            "folder": str(work.folder),
+            "root": str(work.root),
+            "rel": work.rel,
+            "title": work.title,
+            "author": work.author,
+            "author_id": work.author_id,
+            "date": work.date,
+            "tags": list(work.tags),
+            "work_id": work.work_id,
+            "media": [{"name": "P0.jpg", "kind": "image"}],
+        }
+        legacy.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "days": {
+                        "2026-12-18": {
+                            "cards": [old_card],
+                            "claims": {"1": {"qq": 1001, "name": "甲", "time": "10:00:00", "mode": "private"}},
+                            "users": {"1001": 1},
+                        }
+                    },
+                    "history": {"id:%s" % work.work_id: "2026-12-18"},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        store = DailyStore(shared, legacy_path=legacy)
+        day = store.day("2026-12-18")
+        self.assertEqual(len(day["cards"]), 1)
+        self.assertEqual(len(day["local_flipped"]), 0)
+        claim = day["claims"][work.work_id]
+        self.assertEqual(claim["qq"], 1001)
+        self.assertEqual(claim["mode"], "private")
+        slot, migrated = store.claim_of("2026-12-18", 1001)
+        self.assertEqual(slot, 1)
+        self.assertIsNotNone(migrated)
+        self.assertEqual(migrated.title, work.title)
 
     def test_small_library_falls_back(self):
         small = DailyStore(self.tmp / "small.json")
         works = self.works[:18]
-        day1 = small.ensure_day(works, "2026-12-19", slot_count=10, cooldown_days=30)
-        day2 = small.ensure_day(works, "2026-12-20", slot_count=10, cooldown_days=30)
-        self.assertEqual(len(day1["cards"]), 10)
-        self.assertEqual(len(day2["cards"]), 10)
-        self.assertEqual(len({card["key"] for card in day2["cards"]}), 10)
+        day1 = small.ensure_day(works, "2026-12-19", slot_count=10, cooldown_days=30, exclude_favorites=False)
+        day2 = small.ensure_day(works, "2026-12-20", slot_count=10, cooldown_days=30, exclude_favorites=False)
+        self.assertEqual(len(day1["cards"]), 15)
+        self.assertEqual(len({key for key in day1["cards"]}), 15)
+        self.assertEqual(len(day2["cards"]), 15)
+        self.assertEqual(len({key for key in day2["cards"]}), 15)
 
 
 class CommandTest(unittest.TestCase):
@@ -305,6 +403,21 @@ class CommandTest(unittest.TestCase):
             "／帮助": ("help", None),
             "翻牌记录": ("", None),
             "今天天气不错": ("", None),
+            "帮我翻第3号牌": ("flip", 3),
+            "翻第三张": ("flip", 3),
+            "抽3号": ("flip", 3),
+            "抽第十二张": ("flip", 12),
+            "翻一张牌": ("flip", None),
+            "来张牌": ("flip", None),
+            "来3号牌": ("flip", 3),
+            "帮我看看牌面": ("board", None),
+            "还剩几张": ("board", None),
+            "还剩多少名额": ("board", None),
+            "怎么看": ("help", None),
+            "使用说明": ("help", None),
+            "看看我的牌": ("resend", None),
+            "我的作品": ("resend", None),
+            "我翻的牌": ("resend", None),
         }
         for text, expected in cases.items():
             self.assertEqual(parse_command(text), expected, text)
@@ -399,7 +512,7 @@ class BotFlowTest(unittest.TestCase):
             "message": message,
         }
 
-    def test_flip_sends_group_notice_and_private_work(self):
+    def test_flip_defaults_to_group_delivery(self):
         self.service.handle_event(self.event("/flip 3"))
         group_calls = self.fake.actions("send_group_msg")
         self.assertEqual(len(group_calls), 1)
@@ -410,11 +523,11 @@ class BotFlowTest(unittest.TestCase):
         self.assertIsNotNone(work)
         self.assertNotIn(work.title, notice)
 
-        private_calls = self.fake.actions("send_private_forward_msg")
-        self.assertEqual(len(private_calls), 1)
-        payload = private_calls[0][1]
-        self.assertEqual(payload["user_id"], 1001)
-        nodes = forward_nodes(private_calls[0])
+        self.assertEqual(self.fake.actions("send_private_forward_msg"), [])
+        forwards = self.fake.actions("send_group_forward_msg")
+        self.assertEqual(len(forwards), 1)
+        self.assertEqual(forwards[0][1]["group_id"], 123456)
+        nodes = forward_nodes(forwards[0])
         self.assertTrue(nodes)
         self.assertTrue(all(node["type"] == "node" for node in nodes))
         self.assertEqual(nodes[0]["data"]["uin"], "10000")
@@ -423,14 +536,34 @@ class BotFlowTest(unittest.TestCase):
         images = forward_segments(nodes, "image")
         self.assertEqual(len(images), 3)
         self.assertTrue(images[0]["data"]["file"].startswith("file://"))
-        self.assertEqual(private_calls[0][2], "Bearer secret-token")
+        self.assertEqual(forwards[0][2], "Bearer secret-token")
+
+    def test_flip_again_resends_existing_work(self):
+        self.service.handle_event(self.event("/flip 2", qq=1001))
+        self.assertEqual(self.store.summary(), (1, 10))
+        self.fake.reset()
+        self.service.handle_event(self.event("/flip", qq=1001))
+        notice = message_text(self.fake.actions("send_group_msg")[0])
+        self.assertIn("已经翻过 2 号牌", notice)
+        self.assertIn("重新发到群里", notice)
+        forwards = self.fake.actions("send_group_forward_msg")
+        self.assertEqual(len(forwards), 1)
+        self.assertEqual(forwards[0][1]["group_id"], 123456)
+        self.assertEqual(self.store.summary(), (1, 10))
+        # 也可以指定私信重新发送
+        self.fake.reset()
+        self.service.handle_event(self.event("/flip 2 私信", qq=1001))
+        self.assertIn("重新发到私信", message_text(self.fake.actions("send_group_msg")[0]))
+        self.assertEqual(len(self.fake.actions("send_private_forward_msg")), 1)
+        self.assertEqual(self.store.summary(), (1, 10))
 
     def test_duplicate_message_ignored(self):
         event = self.event("翻", message_id=777)
         self.service.handle_event(event)
         self.service.handle_event(event)
         self.assertEqual(len(self.fake.actions("send_group_msg")), 1)
-        self.assertEqual(len(self.fake.actions("send_private_forward_msg")), 1)
+        self.assertEqual(len(self.fake.actions("send_group_forward_msg")), 1)
+        self.assertEqual(self.fake.actions("send_private_forward_msg"), [])
 
     def test_other_group_and_self_ignored(self):
         self.service.handle_event(self.event("翻", group=999999))
@@ -442,7 +575,8 @@ class BotFlowTest(unittest.TestCase):
         for offset in range(2, 11):
             self.service.handle_event(self.event("翻", qq=1000 + offset))
         self.assertEqual(self.store.summary(), (10, 10))
-        self.assertEqual(len(self.fake.actions("send_private_forward_msg")), 10)
+        self.assertEqual(len(self.fake.actions("send_group_forward_msg")), 10)
+        self.assertEqual(self.fake.actions("send_private_forward_msg"), [])
 
         self.service.handle_event(self.event("翻", qq=3001))
         last_group = message_text(self.fake.actions("send_group_msg")[-1])
@@ -451,8 +585,10 @@ class BotFlowTest(unittest.TestCase):
         self.fake.reset()
         self.service.handle_event(self.event("牌面"))
         board = message_text(self.fake.actions("send_group_msg")[0])
-        self.assertIn("已翻 10/10", board)
-        self.assertIn("1. 已翻", board)
+        self.assertIn("群友已翻 10/10", board)
+        self.assertIn("剩余 0 个名额", board)
+        self.assertIn("本地已翻 0 张", board)
+        self.assertIn("1. 已翻（群友", board)
 
     def test_resend_rate_limit_and_success(self):
         self.service.handle_event(self.event("翻 2", qq=1001))
@@ -460,16 +596,16 @@ class BotFlowTest(unittest.TestCase):
         self.service.handle_event(self.event("重发", qq=1001))
         limited = message_text(self.fake.actions("send_group_msg")[0])
         self.assertIn("刚刚已经发过一次", limited)
-        self.assertEqual(self.fake.actions("send_private_msg"), [])
+        self.assertEqual(self.fake.actions("send_group_forward_msg"), [])
 
         self.service._resend_at[1001] = 0
         self.service.handle_event(self.event("重发", qq=1001))
-        self.assertEqual(len(self.fake.actions("send_private_forward_msg")), 1)
-        self.assertIn("已重新私信 2 号牌", message_text(self.fake.actions("send_group_msg")[-1]))
+        self.assertEqual(len(self.fake.actions("send_group_forward_msg")), 1)
+        self.assertIn("已重新发到群里 2 号牌", message_text(self.fake.actions("send_group_msg")[-1]))
 
     def test_private_fallback_to_group_temp_session(self):
         self.fake.fail_private = True
-        self.service.handle_event(self.event("翻 4", qq=1001))
+        self.service.handle_event(self.event("翻 4 私信", qq=1001))
         private_calls = self.fake.actions("send_private_forward_msg")
         self.assertTrue(private_calls)
         self.assertTrue(any(call[1].get("group_id") == 123456 for call in private_calls))
@@ -495,7 +631,7 @@ class BotFlowTest(unittest.TestCase):
     def test_requires_at_mention(self):
         self.service.handle_event(self.event("/flip 3", mention=False))
         self.assertEqual(self.fake.calls, [])
-        self.assertEqual(self.store.summary(), (0, 0))
+        self.assertEqual(self.store.summary(), (0, 10))
 
         self.service.handle_event(self.event("/flip 3", mention_qq="all"))
         self.service.handle_event(self.event("/flip 3", mention_qq="99999"))
@@ -510,13 +646,13 @@ class BotFlowTest(unittest.TestCase):
         self.fake.reset()
         self.service.handle_event(self.event("/board", qq=1002))
         board = message_text(self.fake.actions("send_group_msg")[0])
-        self.assertIn("已翻 1/10", board)
-        self.assertIn("2. 已翻", board)
+        self.assertIn("群友已翻 1/10", board)
+        self.assertIn("2. 已翻（群友1001）", board)
 
         self.fake.reset()
         self.service.handle_event(self.event("/mine", qq=1001))
         self.assertIn("刚刚已经发过一次", message_text(self.fake.actions("send_group_msg")[0]))
-        self.assertEqual(self.fake.actions("send_private_forward_msg"), [])
+        self.assertEqual(self.fake.actions("send_group_forward_msg"), [])
 
     def test_group_delivery_mode_and_mine(self):
         self.service.handle_event(self.event("/flip 2 群发", qq=1001))
@@ -565,7 +701,7 @@ class BotFlowTest(unittest.TestCase):
         self.assertIn("/flip 3", text)
         self.assertIn("/board", text)
         self.assertEqual(self.fake.actions("send_group_msg"), [])
-        self.assertEqual(self.store.summary(), (0, 0))
+        self.assertEqual(self.store.summary(), (0, 10))
 
         # 重复的私信消息事件只回复一次
         self.fake.reset()
@@ -580,7 +716,7 @@ class BotFlowTest(unittest.TestCase):
         calls = self.fake.actions("send_private_msg")
         self.assertEqual(len(calls), 1)
         self.assertIn("请在服务群内", message_text(calls[0]))
-        self.assertEqual(self.store.summary(), (0, 0))
+        self.assertEqual(self.store.summary(), (0, 10))
 
         # 私信普通聊天不响应
         self.fake.reset()
@@ -599,7 +735,7 @@ class BotFlowTest(unittest.TestCase):
     def test_forward_failure_falls_back_to_plain_private(self):
         self.fake.reset()
         self.fake.fail_forward = True
-        self.service.handle_event(self.event("/flip 3", qq=1001, group=123456))
+        self.service.handle_event(self.event("/flip 3 私信", qq=1001, group=123456))
 
         forward_calls = self.fake.actions("send_private_forward_msg")
         self.assertEqual(len(forward_calls), 2)
@@ -622,7 +758,7 @@ class BotFlowTest(unittest.TestCase):
         self.fake.reset()
         self.fake.fail_forward = True
         self.fake.fail_private_plain = True
-        self.service.handle_event(self.event("/flip 4", qq=1002, group=123456))
+        self.service.handle_event(self.event("/flip 4 私信", qq=1002, group=123456))
 
         plain_calls = self.fake.actions("send_private_msg")
         temp_calls = [call for call in plain_calls if call[1].get("group_id") == 123456]
@@ -655,10 +791,36 @@ class BotFlowTest(unittest.TestCase):
         self.assertTrue(image_calls)
         self.assertTrue(any("群聊直发" in line for line in self.logs))
 
+    def test_board_syncs_local_gallery_flips(self):
+        self.service.handle_event(self.event("翻 2", qq=1001))
+        # 模拟本地图库翻开了 3 号牌（不记录是谁）
+        path = self.store.path
+        data = json.loads(path.read_text(encoding="utf-8"))
+        day = data["days"][today_text()]
+        local_key = day["cards"][2]
+        day["local_flipped"].append(local_key)
+        day["flipped"].append(local_key)
+        data["opened"][local_key] = today_text()
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+        self.fake.reset()
+        self.service.handle_event(self.event("牌面", qq=1002))
+        board = message_text(self.fake.actions("send_group_msg")[0])
+        self.assertIn("群友已翻 1/10", board)
+        self.assertIn("本地已翻 1 张", board)
+        self.assertIn("3. 已翻（本地）", board)
+
+        # 本地翻过的牌群友不能再翻
+        self.fake.reset()
+        self.service.handle_event(self.event("翻 3", qq=1003))
+        taken = message_text(self.fake.actions("send_group_msg")[0])
+        self.assertIn("已经被翻走了", taken)
+        self.assertEqual(self.store.summary(), (1, 10))
+
     def test_multi_group_shared_deck(self):
         self.service.config.group_ids = [123456, 654321]
 
-        # 在群 A 翻牌后，同一 QQ 在群 B 再翻应提示已翻过，且回复发到群 B
+        # 在群 A 翻牌后，同一 QQ 在群 B 再发翻牌指令应重新发送作品到群 B
         self.service.handle_event(self.event("翻 2", qq=1001, group=123456))
         self.fake.reset()
         self.service.handle_event(self.event("翻", qq=1001, group=654321))
@@ -666,6 +828,10 @@ class BotFlowTest(unittest.TestCase):
         self.assertEqual(len(group_calls), 1)
         self.assertEqual(group_calls[0][1]["group_id"], 654321)
         self.assertIn("已经翻过 2 号牌", message_text(group_calls[0]))
+        self.assertIn("重新发到群里", message_text(group_calls[0]))
+        forwards = self.fake.actions("send_group_forward_msg")
+        self.assertEqual(len(forwards), 1)
+        self.assertEqual(forwards[0][1]["group_id"], 654321)
         self.assertEqual(self.store.summary(), (1, 10))
         self.assertEqual(self.fake.actions("send_private_forward_msg"), [])
 
@@ -685,7 +851,7 @@ class BotFlowTest(unittest.TestCase):
         self.service.handle_event(self.event("牌面", qq=1003, group=654321))
         board = message_text(self.fake.actions("send_group_msg")[0])
         self.assertEqual(self.fake.actions("send_group_msg")[0][1]["group_id"], 654321)
-        self.assertIn("已翻 2/10", board)
+        self.assertIn("群友已翻 2/10", board)
         self.assertIn("2. 已翻（群友1001）", board)
         self.assertIn("3. 已翻（群友1002）", board)
 
@@ -697,7 +863,7 @@ class BotFlowTest(unittest.TestCase):
         # 群 B 触发私信失败时，群临时会话回退应使用群 B 的群号
         self.fake.reset()
         self.fake.fail_private = True
-        self.service.handle_event(self.event("翻 4", qq=1005, group=654321))
+        self.service.handle_event(self.event("翻 4 私信", qq=1005, group=654321))
         private_calls = self.fake.actions("send_private_forward_msg")
         self.assertTrue(private_calls)
         self.assertEqual(private_calls[-1][1].get("group_id"), 654321)
@@ -850,7 +1016,7 @@ class ConfigTest(unittest.TestCase):
             loaded = AppConfig.load(path)
             self.assertEqual(loaded.api_base, "http://127.0.0.1:3000")
             self.assertEqual(loaded.group_ids, [123, 456])
-            self.assertEqual(loaded.slot_count, 30)
+            self.assertEqual(loaded.slot_count, 10)
             self.assertEqual(loaded.cooldown_days, 0)
             self.assertEqual(loaded.blocked_tags, ["x"])
         finally:

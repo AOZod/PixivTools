@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 APP_NAME = "PixivQQBot"
-APP_VERSION = "1.1.4"
+APP_VERSION = "1.2.0"
 
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / APP_NAME
 CONFIG_FILE = CONFIG_DIR / "config.json"
@@ -21,6 +21,7 @@ ERROR_FILE = CONFIG_DIR / "error.log"
 
 GALLERY_DIR = CONFIG_DIR.parent / "PixivGallery"
 GALLERY_INDEX = GALLERY_DIR / "library_index.json"
+GALLERY_DAILY_FILE = GALLERY_DIR / "daily_random.json"
 
 AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
@@ -91,7 +92,7 @@ class AppConfig:
         if isinstance(data.get("listen_host"), str) and data["listen_host"].strip():
             config.listen_host = data["listen_host"].strip()
         config.listen_port = _clamp_int(data.get("listen_port"), 1024, 65535, 5701)
-        config.slot_count = _clamp_int(data.get("slot_count"), 1, 30, 10)
+        config.slot_count = _clamp_int(data.get("slot_count"), 1, 10, 10)
         config.cooldown_days = _clamp_int(data.get("cooldown_days"), 0, 365, 30)
         config.max_media = _clamp_int(data.get("max_media"), 0, 100, 0)
         config.exclude_favorites = bool(data.get("exclude_favorites", True))
@@ -111,7 +112,7 @@ class AppConfig:
         self.group_ids = parse_group_ids(self.group_ids)
         self.listen_host = str(self.listen_host or "127.0.0.1").strip() or "127.0.0.1"
         self.listen_port = _clamp_int(self.listen_port, 1024, 65535, 5701)
-        self.slot_count = _clamp_int(self.slot_count, 1, 30, 10)
+        self.slot_count = _clamp_int(self.slot_count, 1, 10, 10)
         self.cooldown_days = _clamp_int(self.cooldown_days, 0, 365, 30)
         self.max_media = _clamp_int(self.max_media, 0, 100, 0)
         self.blocked_tags = parse_tags(self.blocked_tags)
