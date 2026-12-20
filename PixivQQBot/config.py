@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 APP_NAME = "PixivQQBot"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / APP_NAME
 CONFIG_FILE = CONFIG_DIR / "config.json"

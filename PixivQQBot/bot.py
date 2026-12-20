@@ -37,6 +37,7 @@ HELP_TEXT = (
     "/board           查看牌面与剩余名额\n"
     "/mine /resend    重新发送今天翻到的作品\n"
     "指令末尾加「群发」发到群里，加「私信」改为私信（默认）。\n"
+    "多个服务群共用同一套每日牌库与名额，消息会回复到发起指令的群。\n"
     "每人每天限翻 1 张，当天前 %d 位群友可翻；作品以合并聊天记录发送。"
 )
 
@@ -236,7 +237,7 @@ class DailyBotService:
         if not is_mentioned(payload, self_id):
             return
         message_id = payload.get("message_id")
-        if message_id is not None and not self._first_time(message_id):
+        if message_id is not None and not self._first_time("%s:%s" % (group_id, message_id)):
             return
 
         text, mode = split_mode(extract_text(payload))

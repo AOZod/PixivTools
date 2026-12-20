@@ -517,6 +517,71 @@ class BotFlowTest(unittest.TestCase):
         self.assertEqual(len(self.fake.actions("send_private_forward_msg")), 1)
         self.assertEqual(self.fake.actions("send_group_forward_msg"), [])
 
+    def test_multi_group_shared_deck(self):
+        self.service.config.group_ids = [123456, 654321]
+
+        # 在群 A 翻牌后，同一 QQ 在群 B 再翻应提示已翻过，且回复发到群 B
+        self.service.handle_event(self.event("翻 2", qq=1001, group=123456))
+        self.fake.reset()
+        self.service.handle_event(self.event("翻", qq=1001, group=654321))
+        group_calls = self.fake.actions("send_group_msg")
+        self.assertEqual(len(group_calls), 1)
+        self.assertEqual(group_calls[0][1]["group_id"], 654321)
+        self.assertIn("已经翻过 2 号牌", message_text(group_calls[0]))
+        self.assertEqual(self.store.summary(), (1, 10))
+        self.assertEqual(self.fake.actions("send_private_forward_msg"), [])
+
+        # 群 B 的其他群友可以继续翻共享牌库中的牌，占牌与提示都计入共享进度
+        self.fake.reset()
+        self.service.handle_event(self.event("翻 3 群发", qq=1002, group=654321))
+        notice = self.fake.actions("send_group_msg")
+        self.assertEqual(notice[0][1]["group_id"], 654321)
+        self.assertIn("还剩 8 个名额", message_text(notice[0]))
+        forwards = self.fake.actions("send_group_forward_msg")
+        self.assertEqual(len(forwards), 1)
+        self.assertEqual(forwards[0][1]["group_id"], 654321)
+        self.assertEqual(self.store.summary(), (2, 10))
+
+        # 群 B 的 /board 看到的是多群共用牌面
+        self.fake.reset()
+        self.service.handle_event(self.event("牌面", qq=1003, group=654321))
+        board = message_text(self.fake.actions("send_group_msg")[0])
+        self.assertEqual(self.fake.actions("send_group_msg")[0][1]["group_id"], 654321)
+        self.assertIn("已翻 2/10", board)
+        self.assertIn("2. 已翻（群友1001）", board)
+        self.assertIn("3. 已翻（群友1002）", board)
+
+        # 未配置的群继续忽略
+        self.fake.reset()
+        self.service.handle_event(self.event("翻", qq=1004, group=777777))
+        self.assertEqual(self.fake.calls, [])
+
+        # 群 B 触发私信失败时，群临时会话回退应使用群 B 的群号
+        self.fake.reset()
+        self.fake.fail_private = True
+        self.service.handle_event(self.event("翻 4", qq=1005, group=654321))
+        private_calls = self.fake.actions("send_private_forward_msg")
+        self.assertTrue(private_calls)
+        self.assertEqual(private_calls[-1][1].get("group_id"), 654321)
+
+        # 在群 B 使用「我的牌 群发」应发到群 B
+        self.fake.fail_private = False
+        self.fake.reset()
+        self.service._resend_at[1005] = 0
+        self.service.handle_event(self.event("我的牌 群发", qq=1005, group=654321))
+        forwards = self.fake.actions("send_group_forward_msg")
+        self.assertEqual(len(forwards), 1)
+        self.assertEqual(forwards[0][1]["group_id"], 654321)
+        self.assertEqual(self.fake.actions("send_private_forward_msg"), [])
+
+        # 不同群里相同 message_id 不应被误判为重复消息
+        self.fake.reset()
+        self.service.handle_event(self.event("帮助", qq=1006, group=123456, message_id=8888))
+        self.service.handle_event(self.event("帮助", qq=1007, group=654321, message_id=8888))
+        replies = self.fake.actions("send_group_msg")
+        self.assertEqual(len(replies), 2)
+        self.assertEqual({call[1]["group_id"] for call in replies}, {123456, 654321})
+
 
 class ClientTest(unittest.TestCase):
     def setUp(self):
@@ -629,7 +694,7 @@ class ConfigTest(unittest.TestCase):
             config = AppConfig(
                 api_base="127.0.0.1:3000/",
                 api_token="t",
-                group_ids=["123"],
+                group_ids=["123", "456"],
                 slot_count=99,
                 cooldown_days=-1,
                 blocked_tags=["x", "X"],
@@ -637,7 +702,7 @@ class ConfigTest(unittest.TestCase):
             config.save(path)
             loaded = AppConfig.load(path)
             self.assertEqual(loaded.api_base, "http://127.0.0.1:3000")
-            self.assertEqual(loaded.group_ids, [123])
+            self.assertEqual(loaded.group_ids, [123, 456])
             self.assertEqual(loaded.slot_count, 30)
             self.assertEqual(loaded.cooldown_days, 0)
             self.assertEqual(loaded.blocked_tags, ["x"])
