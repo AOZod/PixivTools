@@ -82,6 +82,8 @@ class FakeOneBot:
     def __init__(self):
         self.calls: list[tuple[str, dict, str | None]] = []
         self.fail_private = False
+        self.fail_forward = False
+        self.fail_private_plain = False
         self.forbidden = False
         outer = self
 
@@ -106,6 +108,17 @@ class FakeOneBot:
                 status, retcode, data = "ok", 0, {"message_id": 1}
                 if action == "get_login_info":
                     data = {"user_id": 10000, "nickname": "测试机器人"}
+                elif (
+                    action in ("send_private_forward_msg", "send_group_forward_msg")
+                    and outer.fail_forward
+                ):
+                    status, retcode, data = "failed", 1200, None
+                elif (
+                    action == "send_private_msg"
+                    and outer.fail_private_plain
+                    and not payload.get("group_id")
+                ):
+                    status, retcode, data = "failed", 1200, None
                 elif (
                     action in ("send_private_msg", "send_private_forward_msg")
                     and outer.fail_private
@@ -136,6 +149,8 @@ class FakeOneBot:
     def reset(self) -> None:
         self.calls.clear()
         self.fail_private = False
+        self.fail_forward = False
+        self.fail_private_plain = False
         self.forbidden = False
 
     def actions(self, action: str) -> list[tuple[str, dict, str | None]]:
@@ -580,6 +595,65 @@ class BotFlowTest(unittest.TestCase):
         self.service.config.api_token = "new-token"
         self.service.handle_event(self.event("/help"))
         self.assertEqual(self.fake.actions("send_group_msg")[0][2], "Bearer new-token")
+
+    def test_forward_failure_falls_back_to_plain_private(self):
+        self.fake.reset()
+        self.fake.fail_forward = True
+        self.service.handle_event(self.event("/flip 3", qq=1001, group=123456))
+
+        forward_calls = self.fake.actions("send_private_forward_msg")
+        self.assertEqual(len(forward_calls), 2)
+        plain_calls = self.fake.actions("send_private_msg")
+        self.assertGreaterEqual(len(plain_calls), 2)
+        self.assertTrue(
+            all(c[1].get("user_id") == 1001 and not c[1].get("group_id") for c in plain_calls)
+        )
+        self.assertIn("每日随机作品", message_text(plain_calls[0]))
+        self.assertIn("后续消息", message_text(plain_calls[0]))
+        images = [
+            seg for call in plain_calls[1:]
+            for seg in (call[1].get("message") or [])
+            if isinstance(seg, dict) and seg.get("type") == "image"
+        ]
+        self.assertEqual(len(images), 3)
+        self.assertTrue(any("好友直发" in line for line in self.logs))
+
+    def test_forward_failure_falls_back_to_plain_temp_session(self):
+        self.fake.reset()
+        self.fake.fail_forward = True
+        self.fake.fail_private_plain = True
+        self.service.handle_event(self.event("/flip 4", qq=1002, group=123456))
+
+        plain_calls = self.fake.actions("send_private_msg")
+        temp_calls = [call for call in plain_calls if call[1].get("group_id") == 123456]
+        self.assertGreaterEqual(len(temp_calls), 2)
+        self.assertIn("每日随机作品", message_text(temp_calls[0]))
+        images = [
+            seg for call in temp_calls[1:]
+            for seg in (call[1].get("message") or [])
+            if isinstance(seg, dict) and seg.get("type") == "image"
+        ]
+        self.assertEqual(len(images), 3)
+        self.assertTrue(any("临时会话直发" in line for line in self.logs))
+
+    def test_group_forward_failure_falls_back_to_plain_group(self):
+        self.fake.reset()
+        self.fake.fail_forward = True
+        self.service.handle_event(self.event("/flip 2 群发", qq=1001, group=123456))
+
+        self.assertEqual(len(self.fake.actions("send_group_forward_msg")), 1)
+        group_calls = self.fake.actions("send_group_msg")
+        self.assertTrue(all(call[1].get("group_id") == 123456 for call in group_calls))
+        self.assertTrue(any("每日随机作品" in message_text(call) for call in group_calls))
+        image_calls = [
+            call for call in group_calls
+            if any(
+                isinstance(seg, dict) and seg.get("type") == "image"
+                for seg in (call[1].get("message") or [])
+            )
+        ]
+        self.assertTrue(image_calls)
+        self.assertTrue(any("群聊直发" in line for line in self.logs))
 
     def test_multi_group_shared_deck(self):
         self.service.config.group_ids = [123456, 654321]

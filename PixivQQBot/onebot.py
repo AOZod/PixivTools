@@ -92,6 +92,9 @@ class OneBotClient:
     def send_group_text(self, group_id: int, text: str) -> dict:
         return self.call("send_group_msg", group_id=int(group_id), message=text_segments(text))
 
+    def send_group(self, group_id: int, message: list[dict]) -> dict:
+        return self.call("send_group_msg", group_id=int(group_id), message=message)
+
     def send_private(
         self,
         user_id: int,

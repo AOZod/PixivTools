@@ -470,7 +470,7 @@ class DailyBotService:
         except OneBotError as exc:
             self.log("私信消息发送失败：%s" % exc)
 
-    def _work_info(self, work: Work, slot: int) -> str:
+    def _work_info(self, work: Work, slot: int, plain: bool = False) -> str:
         lines = ["【每日随机作品】第 %d 号牌" % slot, ""]
         if work.title:
             lines.append("标题：%s" % work.title)
@@ -495,7 +495,10 @@ class DailyBotService:
         limit = self.config.max_media
         if limit and len(files) > limit:
             lines.append("说明：共 %d 个文件，本次发送前 %d 个。" % (len(files), limit))
-        lines.extend(["", "作品文件在后续聊天记录中，请查看。"])
+        if plain:
+            lines.extend(["", "作品文件将在后续消息中发送，请查看。"])
+        else:
+            lines.extend(["", "作品文件在后续聊天记录中，请查看。"])
         return "\n".join(lines)
 
     def _forward_node(self, content: list[dict]) -> dict:
@@ -514,6 +517,58 @@ class DailyBotService:
         for path, kind in files:
             nodes.append(self._forward_node([media_segment(path, kind)]))
         return nodes
+
+    PLAIN_MEDIA_BATCH = 4
+
+    def _plain_batches(self, targets: list[tuple]) -> list[list[dict]]:
+        segments = [media_segment(path, kind) for path, kind in targets]
+        return [
+            segments[index:index + self.PLAIN_MEDIA_BATCH]
+            for index in range(0, len(segments), self.PLAIN_MEDIA_BATCH)
+        ]
+
+    def _send_plain_group(
+        self,
+        group_id: int,
+        work: Work,
+        slot: int,
+        targets: list[tuple],
+    ) -> tuple[bool, str]:
+        client = self._client()
+        try:
+            client.send_group_text(group_id, self._work_info(work, slot, plain=True))
+            for batch in self._plain_batches(targets):
+                client.send_group(group_id, batch)
+        except OneBotError as exc:
+            return False, self._short_error(exc)
+        return True, "群聊直发"
+
+    def _send_plain_private(
+        self,
+        qq: int,
+        group_id: int,
+        work: Work,
+        slot: int,
+        targets: list[tuple],
+    ) -> tuple[bool, str]:
+        client = self._client()
+        info = self._work_info(work, slot, plain=True)
+        try:
+            client.send_private_text(qq, info)
+            for batch in self._plain_batches(targets):
+                client.send_private(qq, batch)
+            return True, "好友直发"
+        except OneBotError as friend_exc:
+            friend_error = friend_exc
+        if group_id:
+            try:
+                client.send_private_text(qq, info, group_id=group_id)
+                for batch in self._plain_batches(targets):
+                    client.send_private(qq, batch, group_id=group_id)
+                return True, "临时会话直发"
+            except OneBotError as exc:
+                return False, self._short_error(exc)
+        return False, self._short_error(friend_error)
 
     def _send_work(
         self,
@@ -538,23 +593,34 @@ class DailyBotService:
                 return False, "缺少群号"
             try:
                 self._client().send_group_forward(group_id, nodes, summary=summary)
-            except OneBotError as exc:
-                return False, self._short_error(exc)
-            return True, "群聊聊天记录"
+                return True, "群聊聊天记录"
+            except OneBotError as forward_exc:
+                # 合并转发被 QQ/NapCat 拒绝时，回退为文字与原图分条直发
+                ok, detail = self._send_plain_group(group_id, work, slot, targets)
+                if ok:
+                    return True, detail
+                return False, "%s；直发失败：%s" % (self._short_error(forward_exc), detail)
 
+        friend_error: OneBotError | None = None
+        temp_error: OneBotError | None = None
         try:
             self._client().send_private_forward(qq, nodes, summary=summary)
+            return True, "私信聊天记录"
         except OneBotError as exc:
-            if not group_id:
-                return False, self._short_error(exc)
+            friend_error = exc
+        if group_id:
             try:
                 self._client().send_private_forward(qq, nodes, group_id=group_id, summary=summary)
-            except OneBotError as temp_exc:
-                return False, self._short_error(temp_exc)
-            return True, "临时会话聊天记录"
-        return True, "私信聊天记录"
+                return True, "临时会话聊天记录"
+            except OneBotError as exc:
+                temp_error = exc
+        ok, detail = self._send_plain_private(qq, group_id, work, slot, targets)
+        if ok:
+            return True, detail
+        primary = temp_error or friend_error or OneBotError("发送失败")
+        return False, "%s；直发失败：%s" % (self._short_error(primary), detail)
 
     @staticmethod
     def _short_error(exc: Exception) -> str:
         text = " ".join(str(exc).split())
-        return text[:60] or "未知错误"
+        return text[:120] or "未知错误"
