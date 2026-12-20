@@ -54,7 +54,23 @@ class OneBotClient:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 raw = response.read()
         except urllib.error.HTTPError as exc:
-            raise OneBotError("OneBot 返回 HTTP %s" % exc.code) from exc
+            detail = ""
+            try:
+                raw_error = exc.read().decode("utf-8", "replace").strip()
+            except Exception:
+                raw_error = ""
+            if raw_error:
+                try:
+                    data = json.loads(raw_error)
+                    if isinstance(data, dict):
+                        detail = str(data.get("message") or data.get("wording") or "")
+                except ValueError:
+                    detail = raw_error
+            detail = " ".join(detail.split())[:120]
+            message = "OneBot 返回 HTTP %s" % exc.code
+            if detail:
+                message += "：%s" % detail
+            raise OneBotError(message) from exc
         except (urllib.error.URLError, OSError) as exc:
             raise OneBotError("无法连接 OneBot：%s" % exc) from exc
         try:

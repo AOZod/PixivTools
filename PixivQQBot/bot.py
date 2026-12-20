@@ -138,6 +138,7 @@ class DailyBotService:
         self.store = store or DailyStore()
         self.library = library or GalleryLibrary()
         self.logger = logger or (lambda _text: None)
+        self._injected_client = client
         self.client = client or OneBotClient(config.api_base, config.api_token)
         self.server: EventServer | None = None
         self.bot_qq = 0
@@ -160,7 +161,8 @@ class DailyBotService:
         self.config.normalize()
         if not self.config.group_ids:
             raise ValueError("请先填写至少一个群号")
-        self.client = OneBotClient(self.config.api_base, self.config.api_token)
+        client = self._client()
+        self.client = client
         server = EventServer(
             self.config.listen_host,
             self.config.listen_port,
@@ -175,7 +177,7 @@ class DailyBotService:
             ) from exc
         self.server = server
         try:
-            info = self.client.get_login_info()
+            info = client.get_login_info()
             self.bot_qq = int(info.get("user_id") or self.bot_qq)
             self.bot_name = str(info.get("nickname") or self.bot_name)
         except (OneBotError, TypeError, ValueError) as exc:
@@ -205,6 +207,16 @@ class DailyBotService:
             self.logger(str(text))
         except Exception:
             pass
+
+    def _client(self) -> OneBotClient:
+        """客户端随配置同步：界面修改地址或 Token 后无需重启服务即可生效。"""
+        if self._injected_client is not None:
+            return self._injected_client
+        base = str(self.config.api_base or "").strip().rstrip("/")
+        token = str(self.config.api_token or "").strip()
+        if self.client is None or self.client.base_url != base or self.client.token != token:
+            self.client = OneBotClient(base, token)
+        return self.client
 
     # ------------------------------------------------------------ 事件
 
@@ -418,7 +430,7 @@ class DailyBotService:
 
     def _reply(self, group_id: int, text: str) -> None:
         try:
-            self.client.send_group_text(group_id, text)
+            self._client().send_group_text(group_id, text)
         except OneBotError as exc:
             self.log("群消息发送失败：%s" % exc)
 
@@ -489,18 +501,18 @@ class DailyBotService:
             if not group_id:
                 return False, "缺少群号"
             try:
-                self.client.send_group_forward(group_id, nodes, summary=summary)
+                self._client().send_group_forward(group_id, nodes, summary=summary)
             except OneBotError as exc:
                 return False, self._short_error(exc)
             return True, "群聊聊天记录"
 
         try:
-            self.client.send_private_forward(qq, nodes, summary=summary)
+            self._client().send_private_forward(qq, nodes, summary=summary)
         except OneBotError as exc:
             if not group_id:
                 return False, self._short_error(exc)
             try:
-                self.client.send_private_forward(qq, nodes, group_id=group_id, summary=summary)
+                self._client().send_private_forward(qq, nodes, group_id=group_id, summary=summary)
             except OneBotError as temp_exc:
                 return False, self._short_error(temp_exc)
             return True, "临时会话聊天记录"

@@ -24,7 +24,7 @@ from daily_store import (
     today_text,
 )
 from gallery_index import GalleryLibrary, candidates
-from onebot import EventServer, OneBotClient
+from onebot import EventServer, OneBotClient, OneBotError
 
 
 def build_library(root: Path, total: int = 40, favorites: int = 5, blocked: int = 3) -> Path:
@@ -82,6 +82,7 @@ class FakeOneBot:
     def __init__(self):
         self.calls: list[tuple[str, dict, str | None]] = []
         self.fail_private = False
+        self.forbidden = False
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -94,6 +95,14 @@ class FakeOneBot:
                 action = urlparse(self.path).path.lstrip("/")
                 auth = self.headers.get("Authorization")
                 outer.calls.append((action, payload, auth))
+                if outer.forbidden:
+                    body = json.dumps({"message": "token verify failed!"}, ensure_ascii=False).encode("utf-8")
+                    self.send_response(403)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 status, retcode, data = "ok", 0, {"message_id": 1}
                 if action == "get_login_info":
                     data = {"user_id": 10000, "nickname": "测试机器人"}
@@ -127,6 +136,7 @@ class FakeOneBot:
     def reset(self) -> None:
         self.calls.clear()
         self.fail_private = False
+        self.forbidden = False
 
     def actions(self, action: str) -> list[tuple[str, dict, str | None]]:
         return [call for call in self.calls if call[0] == action]
@@ -338,7 +348,6 @@ class BotFlowTest(unittest.TestCase):
             self.config,
             store=self.store,
             library=self.library,
-            client=OneBotClient(self.fake.base_url, "secret-token"),
             logger=self.logs.append,
         )
         self.service.media_delay = 0
@@ -517,6 +526,15 @@ class BotFlowTest(unittest.TestCase):
         self.assertEqual(len(self.fake.actions("send_private_forward_msg")), 1)
         self.assertEqual(self.fake.actions("send_group_forward_msg"), [])
 
+    def test_service_uses_updated_token_without_restart(self):
+        self.service.handle_event(self.event("/help"))
+        self.assertEqual(self.fake.actions("send_group_msg")[0][2], "Bearer secret-token")
+
+        self.fake.reset()
+        self.service.config.api_token = "new-token"
+        self.service.handle_event(self.event("/help"))
+        self.assertEqual(self.fake.actions("send_group_msg")[0][2], "Bearer new-token")
+
     def test_multi_group_shared_deck(self):
         self.service.config.group_ids = [123456, 654321]
 
@@ -621,6 +639,15 @@ class ClientTest(unittest.TestCase):
         group_call = self.fake.actions("send_group_forward_msg")[0]
         self.assertEqual(group_call[1]["group_id"], 456)
         self.assertEqual(group_call[1]["messages"], nodes)
+
+
+    def test_http_403_includes_server_message(self):
+        self.fake.forbidden = True
+        with self.assertRaises(OneBotError) as ctx:
+            self.client.get_login_info()
+        text = str(ctx.exception)
+        self.assertIn("OneBot 返回 HTTP 403", text)
+        self.assertIn("token verify failed", text)
 
 
 class EventServerTest(unittest.TestCase):

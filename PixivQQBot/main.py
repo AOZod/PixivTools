@@ -634,6 +634,10 @@ class MainWindow(QMainWindow):
             nickname = str(data.get("nickname") or "机器人")
             user_id = data.get("user_id") or ""
             self.append_log_view("连接成功：%s（%s）" % (nickname, user_id))
+            if self.service and self.service.running:
+                self.append_log_view(
+                    "当前运行中的服务已同步使用新地址/Token；如修改了设置，请点击「保存设置」以便下次启动继续生效。"
+                )
             QMessageBox.information(self, "连接成功", "已连接 OneBot：\n%s（%s）" % (nickname, user_id))
         elif tag == "dm":
             self.append_log_view("测试私信已发送。")
