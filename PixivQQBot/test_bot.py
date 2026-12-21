@@ -771,14 +771,13 @@ class BotFlowTest(unittest.TestCase):
         forward_calls = self.fake.actions("send_private_forward_msg")
         self.assertEqual(len(forward_calls), 2)
         plain_calls = self.fake.actions("send_private_msg")
-        self.assertGreaterEqual(len(plain_calls), 2)
+        self.assertEqual(len(plain_calls), 1)
         self.assertTrue(
             all(c[1].get("user_id") == 1001 and not c[1].get("group_id") for c in plain_calls)
         )
-        self.assertIn("每日随机作品", message_text(plain_calls[0]))
-        self.assertIn("后续消息", message_text(plain_calls[0]))
+        self.assertNotIn("每日随机作品", json.dumps(plain_calls[0][1], ensure_ascii=False))
         images = [
-            seg for call in plain_calls[1:]
+            seg for call in plain_calls
             for seg in (call[1].get("message") or [])
             if isinstance(seg, dict) and seg.get("type") == "image"
         ]
@@ -793,10 +792,10 @@ class BotFlowTest(unittest.TestCase):
 
         plain_calls = self.fake.actions("send_private_msg")
         temp_calls = [call for call in plain_calls if call[1].get("group_id") == 123456]
-        self.assertGreaterEqual(len(temp_calls), 2)
-        self.assertIn("每日随机作品", message_text(temp_calls[0]))
+        self.assertEqual(len(temp_calls), 1)
+        self.assertNotIn("每日随机作品", json.dumps(temp_calls[0][1], ensure_ascii=False))
         images = [
-            seg for call in temp_calls[1:]
+            seg for call in temp_calls
             for seg in (call[1].get("message") or [])
             if isinstance(seg, dict) and seg.get("type") == "image"
         ]
@@ -811,7 +810,8 @@ class BotFlowTest(unittest.TestCase):
         self.assertEqual(len(self.fake.actions("send_group_forward_msg")), 1)
         group_calls = self.fake.actions("send_group_msg")
         self.assertTrue(all(call[1].get("group_id") == 123456 for call in group_calls))
-        self.assertTrue(any("每日随机作品" in message_text(call) for call in group_calls))
+        self.assertFalse(any("每日随机作品" in message_text(call) for call in group_calls))
+        self.assertFalse(any("作品文件将在后续消息中发送" in message_text(call) for call in group_calls))
         image_calls = [
             call for call in group_calls
             if any(
@@ -819,7 +819,7 @@ class BotFlowTest(unittest.TestCase):
                 for seg in (call[1].get("message") or [])
             )
         ]
-        self.assertTrue(image_calls)
+        self.assertEqual(len(image_calls), 1)
         self.assertTrue(any("群聊直发" in line for line in self.logs))
 
     def test_r18_command_and_independent_categories(self):

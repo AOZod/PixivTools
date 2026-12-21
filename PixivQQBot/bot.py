@@ -685,13 +685,11 @@ class DailyBotService:
     def _send_plain_group(
         self,
         group_id: int,
-        work: Work,
-        slot: int,
         targets: list[tuple],
     ) -> tuple[bool, str]:
+        """合并转发失败时只直发原图/视频，不再发送作品信息文字消息。"""
         client = self._client()
         try:
-            client.send_group_text(group_id, self._work_info(work, slot, plain=True))
             for batch in self._plain_batches(targets):
                 client.send_group(group_id, batch)
         except OneBotError as exc:
@@ -702,14 +700,11 @@ class DailyBotService:
         self,
         qq: int,
         group_id: int,
-        work: Work,
-        slot: int,
         targets: list[tuple],
     ) -> tuple[bool, str]:
+        """合并转发失败时只直发原图/视频，不再发送作品信息文字消息。"""
         client = self._client()
-        info = self._work_info(work, slot, plain=True)
         try:
-            client.send_private_text(qq, info)
             for batch in self._plain_batches(targets):
                 client.send_private(qq, batch)
             return True, "好友直发"
@@ -717,7 +712,6 @@ class DailyBotService:
             friend_error = friend_exc
         if group_id:
             try:
-                client.send_private_text(qq, info, group_id=group_id)
                 for batch in self._plain_batches(targets):
                     client.send_private(qq, batch, group_id=group_id)
                 return True, "临时会话直发"
@@ -751,7 +745,7 @@ class DailyBotService:
                 return True, "群聊聊天记录"
             except OneBotError as forward_exc:
                 # 合并转发被 QQ/NapCat 拒绝时，回退为文字与原图分条直发
-                ok, detail = self._send_plain_group(group_id, work, slot, targets)
+                ok, detail = self._send_plain_group(group_id, targets)
                 if ok:
                     return True, detail
                 return False, "%s；直发失败：%s" % (self._short_error(forward_exc), detail)
@@ -769,7 +763,7 @@ class DailyBotService:
                 return True, "临时会话聊天记录"
             except OneBotError as exc:
                 temp_error = exc
-        ok, detail = self._send_plain_private(qq, group_id, work, slot, targets)
+        ok, detail = self._send_plain_private(qq, group_id, targets)
         if ok:
             return True, detail
         primary = temp_error or friend_error or OneBotError("发送失败")
