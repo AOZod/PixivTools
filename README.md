@@ -6,7 +6,7 @@
 - **PixivSaver**：按作者批量下载作品，支持断点续传、自动重试、失败列表与作者追更。
 - **PixivQQBot**：QQ 群每日随机作品，与本地图库共享 15 张牌；群友最多翻 10 张，默认群发收到作品信息与原图。
 
-当前版本：**PixivGallery 1.10.0** · **PixivSaver 1.0.1** · **PixivQQBot 1.2.0**
+当前版本：**PixivGallery 1.10.0** · **PixivSaver 1.0.1** · **PixivQQBot 1.2.1**
 
 ## 功能
 

@@ -617,8 +617,11 @@ class BotFlowTest(unittest.TestCase):
         help_text = message_text(self.fake.actions("send_group_msg")[0])
         self.assertIn("Pixiv 群每日翻牌", help_text)
         self.assertIn("/flip 3", help_text)
-        self.assertIn("/flip 3 群发", help_text)
         self.assertIn("/board", help_text)
+        self.assertNotIn("使用方式", help_text)
+        self.assertNotIn("/mine", help_text)
+        self.assertNotIn("中文模糊", help_text)
+        self.assertNotIn("共享每天", help_text)
 
         self.fake.reset()
         self.service.handle_event(self.event("今天天气不错"))
