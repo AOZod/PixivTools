@@ -442,6 +442,13 @@ class CommandTest(unittest.TestCase):
             "/R18 3": ("r18", 3),
             "R18 2": ("r18", 2),
             "/R18 牌面": ("r18_board", None),
+            "/r-18": ("r18", None),
+            "/r18一下": ("r18", None),
+            "r18三号": ("r18", 3),
+            "r18第3张": ("r18", 3),
+            "帮我r18随机": ("r18", None),
+            "随机r18": ("r18", None),
+            "帮我看看r18牌面": ("r18_board", None),
         }
         for text, expected in cases.items():
             self.assertEqual(parse_command(text), expected, text)
@@ -496,6 +503,7 @@ class BotFlowTest(unittest.TestCase):
             slot_count=10,
             cooldown_days=30,
             auto_start=False,
+            debug_qq=1354514714,
         )
         self.service = DailyBotService(
             self.config,
@@ -753,6 +761,59 @@ class BotFlowTest(unittest.TestCase):
         self.fake.reset()
         self.service.handle_event(self.private_event("你好", qq=1004))
         self.assertEqual(self.fake.calls, [])
+
+    def test_private_debug_commands_for_admin_qq(self):
+        admin = 1354514714
+        self.service.handle_event(self.private_event("/r18", qq=admin))
+        self.assertEqual(self.store.summary(today_text(), "r18"), (1, 10))
+        self.assertEqual(self.store.summary(today_text(), "normal"), (0, 10))
+        self.assertEqual(self.fake.actions("send_group_msg"), [])
+        private_calls = self.fake.actions("send_private_msg")
+        self.assertTrue(private_calls)
+        self.assertEqual(private_calls[0][1]["user_id"], admin)
+        notice = message_text(private_calls[0])
+        self.assertIn("翻开了", notice)
+        self.assertIn("R18", notice)
+        self.assertNotIn("请在服务群内", notice)
+        forwards = self.fake.actions("send_private_forward_msg")
+        self.assertEqual(len(forwards), 1)
+        self.assertEqual(forwards[0][1]["user_id"], admin)
+
+        # 私信调试再次发送 /r18 应重发已翻过的 R18 作品
+        self.fake.reset()
+        self.service.handle_event(self.private_event("/r18", qq=admin))
+        notice = message_text(self.fake.actions("send_private_msg")[0])
+        self.assertIn("已经翻过 R18", notice)
+        self.assertIn("重新发到私信", notice)
+        self.assertEqual(len(self.fake.actions("send_private_forward_msg")), 1)
+        self.assertEqual(self.store.summary(today_text(), "r18"), (1, 10))
+
+        # 私信 /flip 3 使用非 R18 牌库并私信发送
+        self.fake.reset()
+        self.service.handle_event(self.private_event("/flip 3", qq=admin))
+        self.assertEqual(self.store.summary(today_text(), "normal"), (1, 10))
+        self.assertEqual(len(self.fake.actions("send_private_forward_msg")), 1)
+        self.assertEqual(self.fake.actions("send_group_msg"), [])
+
+        # 私信查看两类牌面
+        self.fake.reset()
+        self.service.handle_event(self.private_event("/r18牌面", qq=admin))
+        text = message_text(self.fake.actions("send_private_msg")[0])
+        self.assertIn("【今日牌面 · R18】", text)
+        self.assertIn("群友已翻 1/10", text)
+        self.assertEqual(self.fake.actions("send_private_forward_msg"), [])
+        self.fake.reset()
+        self.service.handle_event(self.private_event("/board", qq=admin))
+        text = message_text(self.fake.actions("send_private_msg")[0])
+        self.assertIn("【今日牌面 · 非R18】", text)
+        self.assertIn("群友已翻 1/10", text)
+
+        # 其他 QQ 私信仍然只提示到群内使用，不占牌
+        self.fake.reset()
+        self.service.handle_event(self.private_event("/r18", qq=2001))
+        self.assertIn("请在服务群内", message_text(self.fake.actions("send_private_msg")[0]))
+        self.assertEqual(self.store.summary(today_text(), "r18"), (1, 10))
+        self.assertEqual(self.store.summary(today_text(), "normal"), (1, 10))
 
     def test_service_uses_updated_token_without_restart(self):
         self.service.handle_event(self.event("/help"))

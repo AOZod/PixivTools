@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 APP_NAME = "PixivQQBot"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.3.2"
 
 CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / APP_NAME
 CONFIG_FILE = CONFIG_DIR / "config.json"
@@ -74,6 +74,7 @@ class AppConfig:
     auto_start: bool = True
     minimize_to_tray: bool = True
     autostart: bool = False
+    debug_qq: int = 0
 
     @classmethod
     def load(cls, path: Path = CONFIG_FILE) -> "AppConfig":
@@ -100,6 +101,7 @@ class AppConfig:
         config.auto_start = bool(data.get("auto_start", True))
         config.minimize_to_tray = bool(data.get("minimize_to_tray", True))
         config.autostart = bool(data.get("autostart", False))
+        config.debug_qq = _clamp_int(data.get("debug_qq"), 0, 999999999999, 0)
         config.normalize()
         return config
 
@@ -116,6 +118,7 @@ class AppConfig:
         self.cooldown_days = _clamp_int(self.cooldown_days, 0, 365, 30)
         self.max_media = _clamp_int(self.max_media, 0, 100, 0)
         self.blocked_tags = parse_tags(self.blocked_tags)
+        self.debug_qq = _clamp_int(self.debug_qq, 0, 999999999999, 0)
 
     def save(self, path: Path = CONFIG_FILE) -> None:
         self.normalize()
@@ -136,6 +139,7 @@ class AppConfig:
             "auto_start": self.auto_start,
             "minimize_to_tray": self.minimize_to_tray,
             "autostart": self.autostart,
+            "debug_qq": self.debug_qq,
         }
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
