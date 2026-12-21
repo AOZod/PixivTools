@@ -43,6 +43,17 @@ def clean_name(name: str) -> str:
     return " ".join(str(name or "").split())[:32] or "群友"
 
 
+def mask_name(name: str) -> str:
+    """群友昵称脱敏：三字及以上保留前两字，其余替换为星号；两字保留首字加星号。"""
+    text = clean_name(name)
+    chars = list(text)
+    if len(chars) <= 1:
+        return text
+    if len(chars) == 2:
+        return chars[0] + "*"
+    return chars[0] + chars[1] + "*" * (len(chars) - 2)
+
+
 def extract_text(payload: dict) -> str:
     message = payload.get("message")
     if isinstance(message, str):
@@ -391,6 +402,7 @@ class DailyBotService:
         slot: int | None,
         mode: str = "group",
     ) -> None:
+        shown = mask_name(name)
         today = today_text()
         if not self._ensure_cards(today):
             self._reply(group_id, "今天的牌库还没准备好，请稍后再试或联系管理员。")
@@ -400,18 +412,18 @@ class DailyBotService:
             if result.work is None:
                 self._reply(
                     group_id,
-                    "%s，你今天已经翻过 %d 号牌了，但作品数据缺失。" % (name, result.slot),
+                    "%s，你今天已经翻过 %d 号牌了，但作品数据缺失。" % (shown, result.slot),
                 )
                 return
             delivery = mode
             where = "群里" if delivery == "group" else "私信"
             self._reply(
                 group_id,
-                "%s，你今天已经翻过 %d 号牌了，作品正在重新发到%s。" % (name, result.slot, where),
+                "%s，你今天已经翻过 %d 号牌了，作品正在重新发到%s。" % (shown, result.slot, where),
             )
             self.log(
                 "%s(%s) 在群 %s 重发已翻过的 %d 号牌（%s）"
-                % (name, qq, group_id, result.slot, "群发" if delivery == "group" else "私信")
+                % (shown, qq, group_id, result.slot, "群发" if delivery == "group" else "私信")
             )
             ok, detail = self._send_work(qq, group_id, result.slot, result.work, delivery)
             if ok:
@@ -419,11 +431,11 @@ class DailyBotService:
             else:
                 self.log("向 %s 重发 %d 号牌失败：%s" % (qq, result.slot, detail))
                 if delivery == "group":
-                    message = "%s，作品重发到群里失败（%s）。" % (name, detail)
+                    message = "%s，作品重发到群里失败（%s）。" % (shown, detail)
                 else:
                     message = (
                         "%s，作品私信重发失败（%s）。请先添加机器人为好友，"
-                        "或发送「@机器人 /flip 群发」改为群发。" % (name, detail)
+                        "或发送「@机器人 /flip 群发」改为群发。" % (shown, detail)
                     )
                 self._reply(group_id, message)
             return
@@ -452,11 +464,11 @@ class DailyBotService:
             notice = "%s 翻开了 %d 号牌，还剩 %d 个名额。作品聊天记录正在发到群里。"
         else:
             notice = "%s 翻开了 %d 号牌，还剩 %d 个名额。作品正在通过私信发送。"
-        self._reply(group_id, notice % (name, result.slot, result.remaining))
+        self._reply(group_id, notice % (shown, result.slot, result.remaining))
         self._resend_at[qq] = time.monotonic()
         self.log(
             "%s(%s) 在群 %s 翻开 %d 号牌（%s）"
-            % (name, qq, group_id, result.slot, "群发" if result.mode == "group" else "私信")
+            % (shown, qq, group_id, result.slot, "群发" if result.mode == "group" else "私信")
         )
         ok, detail = self._send_work(qq, group_id, result.slot, result.work, result.mode)
         if ok:
@@ -464,11 +476,11 @@ class DailyBotService:
         else:
             self.log("向 %s 发送 %d 号牌失败：%s" % (qq, result.slot, detail))
             if result.mode == "group":
-                message = "%s，作品发到群里失败（%s）。发送「@机器人 /mine」可重试。" % (name, detail)
+                message = "%s，作品发到群里失败（%s）。发送「@机器人 /mine」可重试。" % (shown, detail)
             else:
                 message = (
                     "%s，作品私信发送失败（%s）。请先添加机器人为好友，"
-                    "或发送「@机器人 /mine 群发」改为群发。" % (name, detail)
+                    "或发送「@机器人 /mine 群发」改为群发。" % (shown, detail)
                 )
             self._reply(group_id, message)
 
@@ -487,18 +499,17 @@ class DailyBotService:
             return
         lines = [
             "【今日牌面】%s" % today[5:],
-            "群友已翻 %d/%d，剩余 %d 个名额；本地已翻 %d 张"
+            "群友已翻 %d/%d，剩余 %d 个名额"
             % (
                 len(claims),
                 group_limit,
                 max(0, group_limit - len(claims)),
-                len(local_flipped),
             ),
         ]
         for index, key in enumerate(cards, 1):
             claim = claims.get(key)
             if isinstance(claim, dict):
-                lines.append("%d. 已翻（%s）" % (index, clean_name(claim.get("name"))))
+                lines.append("%d. 已翻（%s）" % (index, mask_name(claim.get("name"))))
             elif key in local_flipped:
                 lines.append("%d. 已翻（本地）" % index)
             else:
@@ -516,25 +527,26 @@ class DailyBotService:
         name: str,
         mode: str | None = None,
     ) -> None:
+        shown = mask_name(name)
         today = today_text()
         slot, work = self.store.claim_of(today, qq)
         if not slot or work is None:
-            self._reply(group_id, "%s，你今天还没有翻牌，发送「@机器人 /flip」即可占一张。" % name)
+            self._reply(group_id, "%s，你今天还没有翻牌，发送「@机器人 /flip」即可占一张。" % shown)
             return
         delivery = mode or self.store.claim_mode(today, qq)
         now = time.monotonic()
         last = self._resend_at.get(qq, 0.0)
         if now - last < self.resend_interval:
-            self._reply(group_id, "%s，刚刚已经发过一次了，请稍后再试。" % name)
+            self._reply(group_id, "%s，刚刚已经发过一次了，请稍后再试。" % shown)
             return
         self._resend_at[qq] = now
         ok, detail = self._send_work(qq, group_id, slot, work, delivery)
         if ok:
             where = "发到群里" if delivery == "group" else "私信"
-            self._reply(group_id, "%s，已重新%s %d 号牌，请查看。" % (name, where, slot))
+            self._reply(group_id, "%s，已重新%s %d 号牌，请查看。" % (shown, where, slot))
             self.log("重发 %s 的 %d 号牌（%s）" % (qq, slot, detail))
         else:
-            self._reply(group_id, "%s，发送失败（%s），请稍后再试。" % (name, detail))
+            self._reply(group_id, "%s，发送失败（%s），请稍后再试。" % (shown, detail))
 
     # ------------------------------------------------------------ 发送
 

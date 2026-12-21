@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from bot import DailyBotService, extract_text, is_mentioned, parse_command, split_mode
+from bot import DailyBotService, extract_text, is_mentioned, mask_name, parse_command, split_mode
 from config import AppConfig, parse_group_ids, parse_tags
 from daily_store import (
     STATUS_ALREADY,
@@ -519,6 +519,8 @@ class BotFlowTest(unittest.TestCase):
         notice = message_text(group_calls[0])
         self.assertIn("翻开了 3 号牌", notice)
         self.assertIn("还剩 9 个名额", notice)
+        self.assertIn("群友****", notice)
+        self.assertNotIn("群友1001", notice)
         work = self.store.work_at(today_text(), 3)
         self.assertIsNotNone(work)
         self.assertNotIn(work.title, notice)
@@ -587,7 +589,7 @@ class BotFlowTest(unittest.TestCase):
         board = message_text(self.fake.actions("send_group_msg")[0])
         self.assertIn("群友已翻 10/10", board)
         self.assertIn("剩余 0 个名额", board)
-        self.assertIn("本地已翻 0 张", board)
+        self.assertNotIn("本地已翻", board)
         self.assertIn("1. 已翻（群友", board)
 
     def test_resend_rate_limit_and_success(self):
@@ -650,7 +652,7 @@ class BotFlowTest(unittest.TestCase):
         self.service.handle_event(self.event("/board", qq=1002))
         board = message_text(self.fake.actions("send_group_msg")[0])
         self.assertIn("群友已翻 1/10", board)
-        self.assertIn("2. 已翻（群友1001）", board)
+        self.assertIn("2. 已翻（群友****）", board)
 
         self.fake.reset()
         self.service.handle_event(self.event("/mine", qq=1001))
@@ -810,7 +812,7 @@ class BotFlowTest(unittest.TestCase):
         self.service.handle_event(self.event("牌面", qq=1002))
         board = message_text(self.fake.actions("send_group_msg")[0])
         self.assertIn("群友已翻 1/10", board)
-        self.assertIn("本地已翻 1 张", board)
+        self.assertNotIn("本地已翻 1 张", board)
         self.assertIn("3. 已翻（本地）", board)
 
         # 本地翻过的牌群友不能再翻
@@ -855,8 +857,8 @@ class BotFlowTest(unittest.TestCase):
         board = message_text(self.fake.actions("send_group_msg")[0])
         self.assertEqual(self.fake.actions("send_group_msg")[0][1]["group_id"], 654321)
         self.assertIn("群友已翻 2/10", board)
-        self.assertIn("2. 已翻（群友1001）", board)
-        self.assertIn("3. 已翻（群友1002）", board)
+        self.assertIn("2. 已翻（群友****）", board)
+        self.assertIn("3. 已翻（群友****）", board)
 
         # 未配置的群继续忽略
         self.fake.reset()
@@ -937,6 +939,17 @@ class ClientTest(unittest.TestCase):
         text = str(ctx.exception)
         self.assertIn("OneBot 返回 HTTP 403", text)
         self.assertIn("token verify failed", text)
+
+
+class NameMaskTest(unittest.TestCase):
+    def test_mask_name(self):
+        self.assertEqual(mask_name("李"), "李")
+        self.assertEqual(mask_name("张三"), "张*")
+        self.assertEqual(mask_name("张三丰"), "张三*")
+        self.assertEqual(mask_name("四个字"), "四个*")
+        self.assertEqual(mask_name("欧阳娜娜"), "欧阳**")
+        self.assertEqual(mask_name("Alice"), "Al***")
+        self.assertEqual(mask_name("  张三  "), "张*")
 
 
 class EventServerTest(unittest.TestCase):
