@@ -45,6 +45,8 @@ def build_library(root: Path, total: int = 40, favorites: int = 5, blocked: int 
             media.append({"name": "ugoira.mp4", "kind": "video"})
         rel = "%s/%s" % (author_dir.name, folder.name)
         tags = ["测试"]
+        if index % 2 == 1:
+            tags.append("R-18")
         if favorites <= index < favorites + blocked:
             tags.append("BLOCK")
         works.append(
@@ -217,166 +219,183 @@ class GalleryStoreTest(unittest.TestCase):
         self.assertTrue(video.has_video)
         self.assertEqual(len(video.existing_media()), 4)
 
-    def test_draw_fifteen_unique_and_filtered(self):
-        day = self.store.ensure_day(
+    def test_draw_categories_ten_unique_and_filtered(self):
+        normal = self.store.ensure_day(
             self.works, "2026-12-19", slot_count=10, cooldown_days=30,
-            exclude_favorites=True, blocked_tags=["block"],
+            exclude_favorites=True, blocked_tags=["block"], category="normal",
         )
-        cards = day["cards"]
-        self.assertEqual(len(cards), 15)
-        self.assertEqual(len(set(cards)), 15)
-        self.assertEqual(day["group_limit"], 10)
-        favorite_keys = {gm_key(work) for work in self.works if work.favorite}
-        for key in cards:
+        r18 = self.store.ensure_day(
+            self.works, "2026-12-19", slot_count=10, cooldown_days=30,
+            exclude_favorites=True, blocked_tags=["block"], category="r18",
+        )
+        self.assertEqual(len(normal["cards"]), 10)
+        self.assertEqual(len(set(normal["cards"])), 10)
+        self.assertEqual(len(r18["cards"]), 10)
+        self.assertEqual(len(set(r18["cards"])), 10)
+        self.assertEqual(normal["group_limit"], 10)
+        self.assertEqual(r18["group_limit"], 10)
+        self.assertFalse(set(normal["cards"]) & set(r18["cards"]))
+        favorite_keys = {work.key for work in self.works if work.favorite}
+        for key in normal["cards"] + r18["cards"]:
             self.assertNotIn(key, favorite_keys)
-        for slot in range(1, 16):
-            work = self.store.work_at("2026-12-19", slot)
+        for slot in range(1, 11):
+            work = self.store.work_at("2026-12-19", slot, "normal")
             self.assertIsNotNone(work)
             self.assertNotIn("BLOCK", work.tags)
+            self.assertNotIn("R-18", work.tags)
             self.assertTrue(work.existing_media())
+            r18_work = self.store.work_at("2026-12-19", slot, "r18")
+            self.assertIsNotNone(r18_work)
+            self.assertIn("R-18", r18_work.tags)
+            self.assertTrue(r18_work.existing_media())
 
     def test_claim_rules_and_persistence(self):
-        self.store.ensure_day(self.works, "2026-12-19", slot_count=10)
-        first = self.store.claim("2026-12-19", 1001, "甲", 3)
+        self.store.ensure_day(self.works, "2026-12-19", slot_count=10, category="normal")
+        first = self.store.claim("2026-12-19", 1001, "甲", 3, category="normal")
         self.assertEqual(first.status, STATUS_OK)
         self.assertEqual(first.slot, 3)
         self.assertEqual(first.remaining, 9)
         self.assertEqual(first.mode, "group")
-        self.assertEqual(first.card_count, 15)
+        self.assertEqual(first.card_count, 10)
+        self.assertEqual(first.category, "normal")
 
-        again = self.store.claim("2026-12-19", 1001, "甲", None)
+        again = self.store.claim("2026-12-19", 1001, "甲", None, category="normal")
         self.assertEqual(again.status, STATUS_ALREADY)
         self.assertEqual(again.slot, 3)
 
-        taken = self.store.claim("2026-12-19", 1002, "乙", 3)
+        taken = self.store.claim("2026-12-19", 1002, "乙", 3, category="normal")
         self.assertEqual(taken.status, STATUS_TAKEN)
 
         for index in range(2, 11):
-            result = self.store.claim("2026-12-19", 1000 + index, "群友%d" % index, None)
+            result = self.store.claim(
+                "2026-12-19", 1000 + index, "群友%d" % index, None, category="normal"
+            )
             self.assertEqual(result.status, STATUS_OK)
-        full = self.store.claim("2026-12-19", 2001, "第十一人", None)
+        full = self.store.claim("2026-12-19", 2001, "第十一人", None, category="normal")
         self.assertEqual(full.status, STATUS_FULL)
         self.assertEqual(full.total, 10)
 
         reloaded = DailyStore(self.tmp / "daily.json")
         reloaded.reload()
-        self.assertEqual(reloaded.summary("2026-12-19"), (10, 10))
-        slot, work = reloaded.claim_of("2026-12-19", 1001)
+        self.assertEqual(reloaded.summary("2026-12-19", "normal"), (10, 10))
+        slot, work = reloaded.claim_of("2026-12-19", 1001, "normal")
         self.assertEqual(slot, 3)
         self.assertIsNotNone(work)
 
     def test_claim_mode_persisted(self):
-        self.store.ensure_day(self.works, "2026-12-19", slot_count=10)
-        result = self.store.claim("2026-12-19", 1001, "甲", 3)
+        self.store.ensure_day(self.works, "2026-12-19", category="normal")
+        result = self.store.claim("2026-12-19", 1001, "甲", 3, category="normal")
         self.assertEqual(result.mode, "group")
         reloaded = DailyStore(self.tmp / "daily.json")
         reloaded.reload()
-        self.assertEqual(reloaded.claim_mode("2026-12-19", 1001), "group")
-        result2 = self.store.claim("2026-12-19", 1002, "乙", 4, mode="private")
+        self.assertEqual(reloaded.claim_mode("2026-12-19", 1001, "normal"), "group")
+        result2 = self.store.claim(
+            "2026-12-19", 1002, "乙", 4, mode="private", category="normal"
+        )
         self.assertEqual(result2.mode, "private")
-        self.assertEqual(reloaded.claim_mode("2026-12-19", 1002), "private")
+        self.assertEqual(reloaded.claim_mode("2026-12-19", 1002, "normal"), "private")
 
-    def test_shared_state_sync_local_flips_and_claims(self):
-        path = self.tmp / "shared_daily.json"
-        cards = ["900000", "900001", "900002", "900003", "900004",
-                 "900005", "900006", "900007", "900008", "900009",
-                 "900010", "900011", "900012", "900013", "900014"]
-        state = {
-            "version": 1,
-            "opened": {"900000": "2026-12-19", "900001": "2026-12-19"},
-            "days": {
-                "2026-12-19": {
-                    "cards": cards,
-                    "flipped": ["900000", "900001"],
-                    "local_flipped": ["900000", "900001"],
-                    "claims": {},
-                }
-            },
-            "last_auto_open": "2026-12-19",
-        }
-        path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-        store = DailyStore(path)
-        day = store.ensure_day(self.works, "2026-12-19", slot_count=10, exclude_favorites=False)
-        self.assertEqual(day["cards"], cards)
-        self.assertEqual(day["local_flipped"], ["900000", "900001"])
-        # 本地已翻过的牌，群友不能再翻
-        taken = store.claim("2026-12-19", 1001, "甲", 1)
-        self.assertEqual(taken.status, STATUS_TAKEN)
-        # 群友翻牌记录翻牌人，并同步写回共享文件
-        claimed = store.claim("2026-12-19", 1001, "甲", 3)
-        self.assertEqual(claimed.status, STATUS_OK)
-        data = json.loads(path.read_text(encoding="utf-8"))
-        shared_day = data["days"]["2026-12-19"]
-        self.assertIn("900002", shared_day["flipped"])
-        self.assertEqual(shared_day["local_flipped"], ["900000", "900001"])
-        claim = shared_day["claims"]["900002"]
-        self.assertEqual(claim["qq"], 1001)
-        self.assertEqual(claim["name"], "甲")
-        self.assertEqual(claim["slot"], 3)
-        self.assertEqual(claim["mode"], "group")
-        self.assertEqual(claim["work"], "900002")
-        self.assertIn("900002", data["opened"])
-        # 另一位群友能翻剩余未翻牌，本地已翻的不占群友 10 个名额
-        second = store.claim("2026-12-19", 1002, "乙", None)
-        self.assertEqual(second.status, STATUS_OK)
-        self.assertEqual(store.summary("2026-12-19"), (2, 10))
-        self.assertNotIn(second.slot, (1, 2))
+    def test_r18_category_independent_quota_and_claims(self):
+        self.store.ensure_day(self.works, "2026-12-19", category="normal")
+        self.store.ensure_day(self.works, "2026-12-19", category="r18")
+        normal_claim = self.store.claim("2026-12-19", 1001, "甲", 2, category="normal")
+        r18_claim = self.store.claim("2026-12-19", 1001, "甲", 2, category="r18")
+        self.assertEqual(normal_claim.status, STATUS_OK)
+        self.assertEqual(r18_claim.status, STATUS_OK)
+        self.assertEqual(normal_claim.category, "normal")
+        self.assertEqual(r18_claim.category, "r18")
+        self.assertEqual(self.store.summary("2026-12-19", "normal"), (1, 10))
+        self.assertEqual(self.store.summary("2026-12-19", "r18"), (1, 10))
 
-    def test_legacy_bot_state_migrates_to_shared_file(self):
-        shared = self.tmp / "shared_migrate.json"
-        legacy = self.tmp / "legacy_daily.json"
-        work = self.works[0]
-        old_card = {
-            "key": "id:%s" % work.work_id,
-            "folder": str(work.folder),
-            "root": str(work.root),
-            "rel": work.rel,
-            "title": work.title,
-            "author": work.author,
-            "author_id": work.author_id,
-            "date": work.date,
-            "tags": list(work.tags),
-            "work_id": work.work_id,
-            "media": [{"name": "P0.jpg", "kind": "image"}],
-        }
-        legacy.write_text(
+        normal_again = self.store.claim("2026-12-19", 1001, "甲", None, category="normal")
+        r18_again = self.store.claim("2026-12-19", 1001, "甲", None, category="r18")
+        self.assertEqual(normal_again.status, STATUS_ALREADY)
+        self.assertEqual(r18_again.status, STATUS_ALREADY)
+        self.assertEqual(normal_again.slot, 2)
+        self.assertEqual(r18_again.slot, 2)
+        self.assertNotIn("R-18", normal_again.work.tags)
+        self.assertIn("R-18", r18_again.work.tags)
+
+        # 两类牌库各自最多 10 张，互不占用名额
+        free_slots = [1, 3, 4, 5, 6, 7, 8, 9, 10]
+        for offset, slot in enumerate(free_slots):
+            res_normal = self.store.claim(
+                "2026-12-19", 1101 + offset, "群友%d" % offset, slot, category="normal"
+            )
+            res_r18 = self.store.claim(
+                "2026-12-19", 1201 + offset, "群友%d" % offset, slot, category="r18"
+            )
+            self.assertEqual(res_normal.status, STATUS_OK)
+            self.assertEqual(res_r18.status, STATUS_OK)
+        self.assertEqual(
+            self.store.claim("2026-12-19", 3001, "满员", None, category="normal").status,
+            STATUS_FULL,
+        )
+        self.assertEqual(
+            self.store.claim("2026-12-19", 3002, "满员", None, category="r18").status,
+            STATUS_FULL,
+        )
+
+    def test_legacy_bot_state_migrates_to_categories(self):
+        path = self.tmp / "legacy_daily.json"
+        normal_work = self.works[0]
+        r18_work = self.works[1]
+        legacy_cards = [normal_work.to_dict(), r18_work.to_dict()]
+        path.write_text(
             json.dumps(
                 {
                     "version": 1,
                     "days": {
                         "2026-12-18": {
-                            "cards": [old_card],
-                            "claims": {"1": {"qq": 1001, "name": "甲", "time": "10:00:00", "mode": "private"}},
+                            "cards": legacy_cards,
+                            "claims": {
+                                "1": {"qq": 1001, "name": "甲", "time": "10:00:00", "mode": "group"}
+                            },
                             "users": {"1001": 1},
                         }
                     },
-                    "history": {"id:%s" % work.work_id: "2026-12-18"},
+                    "history": {normal_work.key: "2026-12-18"},
                 },
                 ensure_ascii=False,
             ),
             encoding="utf-8",
         )
-        store = DailyStore(shared, legacy_path=legacy)
-        day = store.day("2026-12-18")
-        self.assertEqual(len(day["cards"]), 1)
-        self.assertEqual(len(day["local_flipped"]), 0)
-        claim = day["claims"][work.work_id]
-        self.assertEqual(claim["qq"], 1001)
-        self.assertEqual(claim["mode"], "private")
-        slot, migrated = store.claim_of("2026-12-18", 1001)
+        store = DailyStore(path)
+        day_normal = store.day("2026-12-18", "normal")
+        day_r18 = store.day("2026-12-18", "r18")
+        self.assertEqual(day_normal["cards"], [normal_work.key])
+        self.assertEqual(day_r18["cards"], [r18_work.key])
+        self.assertEqual(len(day_normal["claims"]), 1)
+        self.assertEqual(day_r18["claims"], {})
+        slot, migrated = store.claim_of("2026-12-18", 1001, "normal")
         self.assertEqual(slot, 1)
         self.assertIsNotNone(migrated)
-        self.assertEqual(migrated.title, work.title)
+        self.assertEqual(migrated.title, normal_work.title)
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["version"], 2)
+        self.assertIn("categories", saved["days"]["2026-12-18"])
 
     def test_small_library_falls_back(self):
         small = DailyStore(self.tmp / "small.json")
-        works = self.works[:18]
-        day1 = small.ensure_day(works, "2026-12-19", slot_count=10, cooldown_days=30, exclude_favorites=False)
-        day2 = small.ensure_day(works, "2026-12-20", slot_count=10, cooldown_days=30, exclude_favorites=False)
-        self.assertEqual(len(day1["cards"]), 15)
-        self.assertEqual(len({key for key in day1["cards"]}), 15)
-        self.assertEqual(len(day2["cards"]), 15)
-        self.assertEqual(len({key for key in day2["cards"]}), 15)
+        works = self.works[:20]
+        normal1 = small.ensure_day(
+            works, "2026-12-19", slot_count=10, cooldown_days=30,
+            exclude_favorites=False, category="normal",
+        )
+        r18_1 = small.ensure_day(
+            works, "2026-12-19", slot_count=10, cooldown_days=30,
+            exclude_favorites=False, category="r18",
+        )
+        self.assertEqual(len(normal1["cards"]), 10)
+        self.assertEqual(len(set(normal1["cards"])), 10)
+        self.assertEqual(len(r18_1["cards"]), 10)
+        self.assertEqual(len(set(r18_1["cards"])), 10)
+        normal2 = small.ensure_day(
+            works, "2026-12-20", slot_count=10, cooldown_days=30,
+            exclude_favorites=False, category="normal",
+        )
+        self.assertEqual(len(normal2["cards"]), 10)
+        self.assertEqual(len(set(normal2["cards"])), 10)
 
 
 class CommandTest(unittest.TestCase):
@@ -418,12 +437,18 @@ class CommandTest(unittest.TestCase):
             "看看我的牌": ("resend", None),
             "我的作品": ("resend", None),
             "我翻的牌": ("resend", None),
+            "/R18": ("r18", None),
+            "/r18": ("r18", None),
+            "/R18 3": ("r18", 3),
+            "R18 2": ("r18", 2),
+            "/R18 牌面": ("r18_board", None),
         }
         for text, expected in cases.items():
             self.assertEqual(parse_command(text), expected, text)
 
     def test_split_mode(self):
         self.assertEqual(split_mode("/flip 3 群发"), ("/flip 3", "group"))
+        self.assertEqual(split_mode("/R18 3 私信"), ("/R18 3", "private"))
         self.assertEqual(split_mode("/flip 3 私信"), ("/flip 3", "private"))
         self.assertEqual(split_mode("/flip 3，群发"), ("/flip 3", "group"))
         self.assertEqual(split_mode("/flip 3"), ("/flip 3", None))
@@ -619,6 +644,7 @@ class BotFlowTest(unittest.TestCase):
         help_text = message_text(self.fake.actions("send_group_msg")[0])
         self.assertIn("Pixiv 群每日翻牌", help_text)
         self.assertIn("/flip 3", help_text)
+        self.assertIn("/R18", help_text)
         self.assertIn("/board", help_text)
         self.assertNotIn("使用方式", help_text)
         self.assertNotIn("/mine", help_text)
@@ -796,31 +822,62 @@ class BotFlowTest(unittest.TestCase):
         self.assertTrue(image_calls)
         self.assertTrue(any("群聊直发" in line for line in self.logs))
 
-    def test_board_syncs_local_gallery_flips(self):
-        self.service.handle_event(self.event("翻 2", qq=1001))
-        # 模拟本地图库翻开了 3 号牌（不记录是谁）
-        path = self.store.path
-        data = json.loads(path.read_text(encoding="utf-8"))
-        day = data["days"][today_text()]
-        local_key = day["cards"][2]
-        day["local_flipped"].append(local_key)
-        day["flipped"].append(local_key)
-        data["opened"][local_key] = today_text()
-        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    def test_r18_command_and_independent_categories(self):
+        # 默认 /flip 只翻非 R18 牌库
+        self.service.handle_event(self.event("/flip 2", qq=1001))
+        normal_work = self.store.work_at(today_text(), 2, "normal")
+        self.assertIsNotNone(normal_work)
+        self.assertNotIn("R-18", normal_work.tags)
+        self.assertEqual(self.store.summary(today_text(), "normal"), (1, 10))
+        self.assertEqual(self.store.summary(today_text(), "r18"), (0, 10))
 
+        # 同一用户仍可在 R18 牌库翻一张（两类独立）
         self.fake.reset()
-        self.service.handle_event(self.event("牌面", qq=1002))
-        board = message_text(self.fake.actions("send_group_msg")[0])
-        self.assertIn("群友已翻 1/10", board)
-        self.assertNotIn("本地已翻 1 张", board)
-        self.assertIn("3. 已翻（本地）", board)
+        self.service.handle_event(self.event("/R18", qq=1001))
+        notice = message_text(self.fake.actions("send_group_msg")[0])
+        self.assertIn("R18", notice)
+        self.assertIn("翻开了", notice)
+        self.assertEqual(self.store.summary(today_text(), "r18"), (1, 10))
+        self.assertEqual(self.store.summary(today_text(), "normal"), (1, 10))
+        self.assertEqual(len(self.fake.actions("send_group_forward_msg")), 1)
+        slot_r18, work_r18 = self.store.claim_of(today_text(), 1001, "r18")
+        self.assertGreaterEqual(slot_r18, 1)
+        self.assertIsNotNone(work_r18)
+        self.assertIn("R-18", work_r18.tags)
 
-        # 本地翻过的牌群友不能再翻
+        # 再发 /R18 会重发已有 R18 作品
         self.fake.reset()
-        self.service.handle_event(self.event("翻 3", qq=1003))
-        taken = message_text(self.fake.actions("send_group_msg")[0])
-        self.assertIn("已经被翻走了", taken)
-        self.assertEqual(self.store.summary(), (1, 10))
+        self.service.handle_event(self.event("R18", qq=1001))
+        resent = message_text(self.fake.actions("send_group_msg")[0])
+        self.assertIn("已经翻过 R18", resent)
+        self.assertIn("重新发到群里", resent)
+        self.assertEqual(len(self.fake.actions("send_group_forward_msg")), 1)
+        self.assertEqual(self.store.summary(today_text(), "r18"), (1, 10))
+
+        # 指定 R18 3 号牌；非 R18 牌库同号牌互不影响
+        self.fake.reset()
+        self.service.handle_event(self.event("/R18 3", qq=1002))
+        self.assertEqual(self.store.summary(today_text(), "r18"), (2, 10))
+        self.fake.reset()
+        self.service.handle_event(self.event("/flip 3", qq=1003))
+        self.assertEqual(self.store.summary(today_text(), "normal"), (2, 10))
+        self.fake.reset()
+        self.service.handle_event(self.event("/R18 3", qq=1003))
+        self.assertIn("已经被翻走了", message_text(self.fake.actions("send_group_msg")[0]))
+
+        # 非 R18 与 R18 各自显示自己的牌面
+        self.fake.reset()
+        self.service.handle_event(self.event("/board", qq=1004))
+        normal_board = message_text(self.fake.actions("send_group_msg")[0])
+        self.assertIn("【今日牌面 · 非R18】", normal_board)
+        self.assertIn("群友已翻 2/10", normal_board)
+        self.assertNotIn("本地已翻", normal_board)
+        self.fake.reset()
+        self.service.handle_event(self.event("/R18 牌面", qq=1004))
+        r18_board = message_text(self.fake.actions("send_group_msg")[0])
+        self.assertIn("【今日牌面 · R18】", r18_board)
+        self.assertIn("群友已翻 2/10", r18_board)
+        self.assertIn("3. 已翻（群友****）", r18_board)
 
     def test_multi_group_shared_deck(self):
         self.service.config.group_ids = [123456, 654321]

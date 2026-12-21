@@ -130,6 +130,7 @@ from tag_taxonomy import (
     export_tags_csv,
     import_tags_csv,
     infer_tag_sources,
+    is_r18_work_tags,
     load_overrides,
     load_sections_cache,
     save_sections_cache,
@@ -146,10 +147,12 @@ DAILY_VERSION = 1
 DAILY_FILE = CONFIG_DIR / "daily_random.json"
 TAG_OVERRIDES_FILE = CONFIG_DIR / "tag_overrides.json"
 TAG_SECTIONS_CACHE = CONFIG_DIR / "tag_sections_cache.pkl"
-DAILY_CARD_COUNT = 15
+DAILY_CARD_COUNT = 10
 DAILY_PICK_LIMIT = 5
+DAILY_CATEGORIES = (("normal", "非R18"), ("r18", "R18"))
+DAILY_CATEGORY_LABELS = dict(DAILY_CATEGORIES)
 INFO_CARD_MAX_WORKS = 20
-APP_VERSION = "1.10.0"
+APP_VERSION = "1.11.0"
 
 _CRASH_LOG_HANDLE = None
 _QT_MESSAGE_HANDLER = None
@@ -246,102 +249,178 @@ def _daily_candidates(
     return candidates
 
 
-def _normalize_daily_day(day: dict) -> dict:
-    """兼容旧版每日状态，并补齐共享牌库字段（群友翻牌记录等）。"""
-    if not isinstance(day, dict):
-        return {"cards": [], "flipped": [], "local_flipped": [], "claims": {}}
-    cards_raw = day.get("cards")
-    cards = [
-        key for key in (cards_raw if isinstance(cards_raw, list) else [])
-        if isinstance(key, str) and key
-    ]
-    card_set = set(cards)
-    flipped_raw = day.get("flipped")
+def _normalize_daily_category(cat) -> dict:
+    if not isinstance(cat, dict):
+        return {"cards": [], "flipped": []}
+    cards_raw = cat.get("cards")
+    cards: list[str] = []
+    for key in (cards_raw if isinstance(cards_raw, list) else []):
+        if isinstance(key, str) and key and key not in cards:
+            cards.append(key)
+    flipped_raw = cat.get("flipped")
     flipped: list[str] = []
     for key in (flipped_raw if isinstance(flipped_raw, list) else []):
         if isinstance(key, str) and key and key not in flipped:
             flipped.append(key)
-    local_raw = day.get("local_flipped")
-    if isinstance(local_raw, list):
-        local_flipped: list[str] = []
-        for key in local_raw:
-            if isinstance(key, str) and key and key not in local_flipped:
-                local_flipped.append(key)
-    else:
-        # 旧版记录的 flipped 全部是本地翻开
-        local_flipped = list(flipped)
-    claims_raw = day.get("claims")
-    claims = {
-        str(key): value
-        for key, value in (claims_raw.items() if isinstance(claims_raw, dict) else [])
-        if isinstance(key, str) and isinstance(value, dict)
-    }
-    for key in local_flipped:
-        if key not in flipped:
-            flipped.append(key)
-    for key in claims:
-        if key not in flipped:
-            flipped.append(key)
-    day["cards"] = cards
-    day["flipped"] = flipped
-    day["local_flipped"] = local_flipped
-    day["claims"] = claims
-    return day
+    return {"cards": cards, "flipped": flipped}
 
 
-def _fill_daily_cards(
+def _work_in_daily_category(work: Work, category: str) -> bool:
+    r18 = is_r18_work_tags(work.tags)
+    return r18 if category == "r18" else not r18
+
+
+def _fill_daily_category(
     cards: list[str],
+    flipped: list[str],
     works: list[Work],
     state: dict,
-    favorites_index: dict[str, set[str]] | None = None,
-) -> list[str]:
-    """把当天不足 15 张的牌补足；已存在的牌和翻开状态保持不变。"""
+    favorites_index: dict[str, set[str]] | None,
+    category: str,
+    exclude_keys: set[str],
+) -> tuple[list[str], list[str]]:
+    cards = list(cards[:DAILY_CARD_COUNT])
+    flipped = [key for key in flipped if key in cards]
     if len(cards) >= DAILY_CARD_COUNT:
-        return cards
-    have = set(cards)
-    candidates = [
+        return cards, flipped
+    have = set(cards) | set(exclude_keys)
+    pool = [
         work
         for work in _daily_candidates(works, state, favorites_index)
-        if daily_key(work) not in have
+        if _work_in_daily_category(work, category)
+        and daily_key(work) not in have
     ]
-    random.shuffle(candidates)
+    random.shuffle(pool)
     checked = 0
-    for work in candidates:
-        if len(cards) >= DAILY_CARD_COUNT or checked >= 300:
+    for work in pool:
+        if len(cards) >= DAILY_CARD_COUNT or checked >= 400:
             break
         checked += 1
         if not work.folder.exists():
             continue
-        cards.append(daily_key(work))
-    return cards
+        key = daily_key(work)
+        if not key or key in have:
+            continue
+        cards.append(key)
+        have.add(key)
+    return cards, flipped
 
 
-def ensure_daily_cards(
+def ensure_daily_day(
     works: list[Work],
     state: dict,
     today: str,
     favorites_index: dict[str, set[str]] | None = None,
 ) -> dict:
-    """获取或生成当天的 15 张候选牌；数量不足时自动补足。"""
-    day = state["days"].get(today)
-    if isinstance(day, dict):
-        day = _normalize_daily_day(day)
-        day["cards"] = [
-            key for key in day["cards"] if isinstance(key, str) and key
-        ]
-        day["cards"] = _fill_daily_cards(day["cards"], works, state, favorites_index)
-        if day["cards"]:
-            state["days"][today] = day
-            return day
+    """获取或生成当天非 R18 / R18 两套各 10 张牌（仅本地使用，不与机器人互通）。"""
+    works_by_key: dict[str, Work] = {}
+    for work in works:
+        key = daily_key(work)
+        if key:
+            works_by_key.setdefault(key, work)
 
-    candidates = _daily_candidates(works, state, favorites_index)
-    random.shuffle(candidates)
-    cards = [daily_key(work) for work in candidates[:DAILY_CARD_COUNT]]
-    if not cards:
-        return {"cards": [], "flipped": [], "local_flipped": [], "claims": {}}
-    day = _normalize_daily_day({"cards": cards})
+    raw = state["days"].get(today)
+    legacy_cards: list[str] = []
+    legacy_flipped: list[str] = []
+    category_raw: dict = {}
+    if isinstance(raw, dict):
+        if isinstance(raw.get("categories"), dict):
+            category_raw = raw["categories"]
+        elif isinstance(raw.get("cards"), list):
+            # 兼容旧版扁平牌面（含 15 张共享牌或更早的 10 张本地牌）
+            cards_raw = raw.get("cards")
+            for key in (cards_raw if isinstance(cards_raw, list) else []):
+                if isinstance(key, str) and key:
+                    legacy_cards.append(key)
+            local_raw = raw.get("local_flipped")
+            if isinstance(local_raw, list):
+                local_keys = local_raw
+            else:
+                flipped_raw = raw.get("flipped")
+                local_keys = flipped_raw if isinstance(flipped_raw, list) else []
+            for key in local_keys:
+                if isinstance(key, str) and key:
+                    legacy_flipped.append(key)
+
+    normalized = {
+        category: _normalize_daily_category(category_raw.get(category))
+        for category, _label in DAILY_CATEGORIES
+    }
+
+    # 旧版扁平牌按分类拆分到两套牌中，再补足到各 10 张
+    if legacy_cards:
+        for key in legacy_cards:
+            work = works_by_key.get(key)
+            if work is None:
+                continue
+            category = "r18" if is_r18_work_tags(work.tags) else "normal"
+            bucket = normalized[category]["cards"]
+            if key not in bucket:
+                bucket.append(key)
+        flipped_set = set(legacy_flipped)
+        for category, _label in DAILY_CATEGORIES:
+            bucket = normalized[category]
+            bucket["flipped"] = [
+                key for key in bucket["cards"] if key in flipped_set
+            ]
+
+    exclude_keys: set[str] = set()
+    for category, _label in DAILY_CATEGORIES:
+        bucket = normalized[category]
+        valid_cards: list[str] = []
+        for key in bucket["cards"]:
+            work = works_by_key.get(key)
+            if work is None:
+                continue
+            if not _work_in_daily_category(work, category):
+                continue
+            if key not in valid_cards:
+                valid_cards.append(key)
+        bucket["cards"] = valid_cards
+        exclude_keys.update(valid_cards)
+
+    for category, _label in DAILY_CATEGORIES:
+        bucket = normalized[category]
+        cards, flipped = _fill_daily_category(
+            bucket["cards"],
+            bucket["flipped"],
+            works,
+            state,
+            favorites_index,
+            category,
+            exclude_keys - set(bucket["cards"]),
+        )
+        bucket["cards"] = cards
+        bucket["flipped"] = flipped
+        exclude_keys.update(cards)
+
+    day = {
+        "categories": {
+            category: normalized[category] for category, _label in DAILY_CATEGORIES
+        }
+    }
     state["days"][today] = day
     return day
+
+
+def _day_flipped_keys(day) -> list[str]:
+    if not isinstance(day, dict):
+        return []
+    keys: list[str] = []
+    categories = day.get("categories")
+    if isinstance(categories, dict):
+        for category, _label in DAILY_CATEGORIES:
+            cat = categories.get(category)
+            if not isinstance(cat, dict):
+                continue
+            for key in (cat.get("flipped") or []):
+                if isinstance(key, str) and key and key not in keys:
+                    keys.append(key)
+    else:
+        for key in (day.get("flipped") or []):
+            if isinstance(key, str) and key and key not in keys:
+                keys.append(key)
+    return keys
 
 
 STYLE = """
@@ -1315,16 +1394,17 @@ class DailyCard(QFrame):
 
 
 class DailyRandomDialog(QDialog):
-    """每日 15 张共享牌，本地最多翻开 5 张；群友翻牌同步显示。"""
+    """每日随机作品：非 R18 与 R18 各 10 张牌，每类本地最多翻开 5 张。"""
 
     def __init__(self, window):
         super().__init__(window)
         self.window = window
         self.today = time.strftime("%Y-%m-%d")
+        self.category = "normal"
         self.setWindowTitle("每日随机作品")
         self.setModal(False)
-        self.resize(1380, 780)
-        self.setMinimumSize(1150, 660)
+        self.resize(1380, 590)
+        self.setMinimumSize(1150, 520)
         self.move(window.frameGeometry().center() - self.rect().center())
         self.setStyleSheet(
             "QDialog { background: #17313d; }"
@@ -1341,6 +1421,11 @@ class DailyRandomDialog(QDialog):
             "QPushButton:hover { background: #2d5a6c; }"
             "QPushButton:disabled { color: #7d949e; background: #1e3b47;"
             " border-color: #2a4a57; }"
+            "QPushButton#Category { background: #1f4353; color: #cfe0e7;"
+            " border: 1px solid #3a6273; border-radius: 8px; padding: 6px 16px; }"
+            "QPushButton#Category:hover { background: #2a5668; }"
+            "QPushButton#Category:checked { background: #d9b25f; color: #1d2c33;"
+            " border: 1px solid #e6c77e; font-weight: 700; }"
             "QPushButton#Gold { background: #d9b25f; color: #1d2c33;"
             " border: 1px solid #e6c77e; font-weight: 700; }"
             "QPushButton#Gold:hover { background: #e6c26f; }"
@@ -1361,8 +1446,8 @@ class DailyRandomDialog(QDialog):
         self._select_anchor: str | None = None
         self._face_cache: dict[str, QPixmap] = {}
         self._cards: dict[str, DailyCard] = {}
-        self._reload_shared_state()
-        save_daily_state(self.state)
+        self.category_buttons: dict[str, QPushButton] = {}
+        self._load_state()
         self._status_timer = QTimer(self)
         self._status_timer.setSingleShot(True)
         self._status_timer.timeout.connect(lambda: self.status_label.setText(""))
@@ -1370,25 +1455,32 @@ class DailyRandomDialog(QDialog):
         self._build_ui()
         self._render_cards()
 
-    def _reload_shared_state(self) -> None:
-        """重新读取共享牌库，合并 QQ 机器人写入的群友翻牌记录。"""
+    def _load_state(self) -> None:
         state = load_daily_state()
         works = list(self.works_by_key.values())
-        day = ensure_daily_cards(works, state, self.today, self.window.favorites_index)
+        day = ensure_daily_day(works, state, self.today, self.window.favorites_index)
         self.state = state
         self.day = day
+        self._apply_category_arrays()
+        save_daily_state(self.state)
+
+    def _current_category_state(self) -> dict:
+        categories = self.day.setdefault("categories", {})
+        cat = categories.get(self.category)
+        if not isinstance(cat, dict):
+            cat = {"cards": [], "flipped": []}
+            categories[self.category] = cat
+        return cat
+
+    def _apply_category_arrays(self) -> None:
+        cat = self._current_category_state()
         self.card_keys = [
-            key
-            for key in (day.get("cards") or [])
+            key for key in (cat.get("cards") or [])
             if key in self.works_by_key
         ][:DAILY_CARD_COUNT]
         self.flipped = [
-            key for key in (day.get("flipped") or []) if key in self.card_keys
+            key for key in (cat.get("flipped") or []) if key in self.card_keys
         ]
-        self.local_flipped = [
-            key for key in (day.get("local_flipped") or []) if key in self.card_keys
-        ]
-        self.claims = day.get("claims") if isinstance(day.get("claims"), dict) else {}
         self.max_picks = min(DAILY_PICK_LIMIT, len(self.card_keys))
         self.pending = {
             key for key in self.pending if key in self.card_keys and key not in self.flipped
@@ -1396,6 +1488,20 @@ class DailyRandomDialog(QDialog):
         self.selected_keys = {
             key for key in self.selected_keys if key in self.flipped
         }
+
+    def _switch_category(self, category: str) -> None:
+        if category not in DAILY_CATEGORY_LABELS or category == self.category:
+            return
+        self.category = category
+        self.pending.clear()
+        self.selected_keys.clear()
+        self._anchor = None
+        self._select_anchor = None
+        self._apply_category_arrays()
+        for key, button in self.category_buttons.items():
+            button.setChecked(key == self.category)
+        self._set_status("")
+        self._render_cards()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -1409,6 +1515,20 @@ class DailyRandomDialog(QDialog):
         date_label = QLabel(self.today)
         date_label.setObjectName("DailyDate")
         header.addWidget(date_label)
+        header.addSpacing(12)
+        category_group = QButtonGroup(self)
+        category_group.setExclusive(True)
+        for category, label in DAILY_CATEGORIES:
+            button = QPushButton(label)
+            button.setObjectName("Category")
+            button.setCheckable(True)
+            button.setChecked(category == self.category)
+            button.clicked.connect(
+                lambda _checked=False, key=category: self._switch_category(key)
+            )
+            category_group.addButton(button)
+            self.category_buttons[category] = button
+            header.addWidget(button)
         header.addStretch(1)
         self.counter_label = QLabel("")
         self.counter_label.setObjectName("DailyCounter")
@@ -1489,7 +1609,7 @@ class DailyRandomDialog(QDialog):
                 card.set_face(work, self._face_pixmap(key))
                 card.set_selected(key in self.selected_keys)
             else:
-                card.set_locked(len(self.local_flipped) >= self.max_picks)
+                card.set_locked(len(self.flipped) >= self.max_picks)
                 card.set_pending(key in self.pending)
             card.left_clicked.connect(self._on_card_left)
             card.right_clicked.connect(self._on_card_right)
@@ -1499,31 +1619,32 @@ class DailyRandomDialog(QDialog):
         self._update_footer()
 
     def _update_footer(self) -> None:
-        local_count = len(self.local_flipped)
-        group_count = len(self.claims)
+        count = len(self.flipped)
+        label = DAILY_CATEGORY_LABELS.get(self.category, self.category)
         self.counter_label.setText(
-            "本地已翻开 %d / %d · 群友已翻 %d" % (local_count, self.max_picks, group_count)
+            "%s · 已翻开 %d / %d" % (label, count, self.max_picks)
         )
         if not self.card_keys:
             self.hint_label.setText("今天没有可抽取的作品。")
-        elif local_count >= self.max_picks:
+        elif count >= self.max_picks:
             self.hint_label.setText(
-                "今天的 %d 次本地翻牌已用完；牌面中被群友翻开的作品也可以选中、"
-                "双击查看或右键使用菜单。" % self.max_picks
+                "今天的 %d 张%s牌已选好。左键选中、Ctrl/Shift 多选后双击查看、"
+                "右键使用菜单，或关闭界面。" % (count, label)
             )
         else:
             self.hint_label.setText(
-                "左键翻开一张牌（本地最多 %d 张）；按住 Ctrl/Shift 选择多张后点「翻开选中」。"
-                "群友翻过的作品会同步显示为已翻开。" % self.max_picks
+                "左键翻开一张牌；按住 Ctrl/Shift 选择多张后点「翻开选中」。"
+                "非R18 与 R18 各自每天 10 张牌、各最多翻 %d 张。"
+                % self.max_picks
             )
-        self.flip_selected_btn.setEnabled(bool(self.pending) and local_count < self.max_picks)
-        self.view_btn.setEnabled(bool(self.flipped))
+        self.flip_selected_btn.setEnabled(bool(self.pending) and count < self.max_picks)
+        self.view_btn.setEnabled(count > 0)
 
     def _refresh_pending(self) -> None:
         for key, card in self._cards.items():
             card.set_pending(bool(self.pending) and key in self.pending and not card.face_up)
         self.flip_selected_btn.setEnabled(
-            bool(self.pending) and len(self.local_flipped) < self.max_picks
+            bool(self.pending) and len(self.flipped) < self.max_picks
         )
 
     def _set_status(self, text: str) -> None:
@@ -1565,8 +1686,8 @@ class DailyRandomDialog(QDialog):
         if card.face_up:
             self._select_face_up(card, modifiers)
             return
-        if len(self.local_flipped) >= self.max_picks:
-            self._set_status("今天的 %d 次本地翻牌已用完，明天再来吧。" % self.max_picks)
+        if len(self.flipped) >= self.max_picks:
+            self._set_status("今天的 %d 张已经选满，明天再来吧。" % self.max_picks)
             return
         ctrl = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
         shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
@@ -1578,7 +1699,7 @@ class DailyRandomDialog(QDialog):
                     end = open_keys.index(card.key)
                     lo, hi = sorted((start, end))
                     self.pending = set(open_keys[lo:hi + 1])
-                    remaining = self.max_picks - len(self.local_flipped)
+                    remaining = self.max_picks - len(self.flipped)
                     if len(self.pending) > remaining:
                         self.pending = set(
                             [key for key in self.card_keys if key in self.pending][:remaining]
@@ -1589,7 +1710,7 @@ class DailyRandomDialog(QDialog):
             if card.key in self.pending:
                 self.pending.discard(card.key)
             else:
-                remaining = self.max_picks - len(self.local_flipped)
+                remaining = self.max_picks - len(self.flipped)
                 if len(self.pending) >= remaining:
                     self._set_status("最多只能再选 %d 张。" % remaining)
                     return
@@ -1606,8 +1727,7 @@ class DailyRandomDialog(QDialog):
         self._flip_cards(keys)
 
     def _flip_cards(self, keys: list[str]) -> None:
-        self._reload_shared_state()
-        remaining = self.max_picks - len(self.local_flipped)
+        remaining = self.max_picks - len(self.flipped)
         requested = list(keys)
         skipped = [key for key in requested if key in self.flipped]
         keys = [
@@ -1617,7 +1737,7 @@ class DailyRandomDialog(QDialog):
         ][:max(0, remaining)]
         if not keys:
             if skipped:
-                self._set_status("这张牌已经被翻过了。")
+                self._set_status("这张牌已经翻过了。")
             else:
                 self._set_status("没有可以翻开的牌。")
             self._render_cards()
@@ -1629,17 +1749,15 @@ class DailyRandomDialog(QDialog):
         finally:
             QApplication.restoreOverrideCursor()
         for key in keys:
-            if key not in self.local_flipped:
-                self.local_flipped.append(key)
             if key not in self.flipped:
                 self.flipped.append(key)
             self.state["opened"].setdefault(key, self.today)
         self.pending.clear()
         self._anchor = None
-        self.day["flipped"] = list(self.flipped)
-        self.day["local_flipped"] = list(self.local_flipped)
-        self.day["claims"] = self.claims
-        self.day["cards"] = list(self.card_keys)
+        cat = self._current_category_state()
+        cat["cards"] = list(self.card_keys)
+        cat["flipped"] = list(self.flipped)
+        self.day["categories"][self.category] = cat
         self.state["days"][self.today] = self.day
         save_daily_state(self.state)
         self._render_cards()
@@ -1679,31 +1797,27 @@ class DailyRandomDialog(QDialog):
         keys = {key for key in keys if key}
         if not keys:
             return
-        self._reload_shared_state()
         for key in keys:
             if key in self.flipped:
                 self.flipped.remove(key)
-            if key in self.local_flipped:
-                self.local_flipped.remove(key)
             if key in self.card_keys:
                 self.card_keys.remove(key)
-            self.claims.pop(key, None)
             self.pending.discard(key)
             self.selected_keys.discard(key)
             self._face_cache.pop(key, None)
             self.state["opened"].setdefault(key, self.today)
         self._refill_cards()
-        self.day["cards"] = list(self.card_keys)
-        self.day["flipped"] = list(self.flipped)
-        self.day["local_flipped"] = list(self.local_flipped)
-        self.day["claims"] = self.claims
+        cat = self._current_category_state()
+        cat["cards"] = list(self.card_keys)
+        cat["flipped"] = list(self.flipped)
+        self.day["categories"][self.category] = cat
         self.state["days"][self.today] = self.day
         save_daily_state(self.state)
         self.max_picks = min(DAILY_PICK_LIMIT, len(self.card_keys))
         self._render_cards()
 
     def _refill_cards(self) -> None:
-        """删除作品导致牌变少时，用其他作品补足到 15 张。"""
+        """删除作品导致牌变少时，用同类作品补足到 10 张。"""
         missing = DAILY_CARD_COUNT - len(self.card_keys)
         if missing <= 0:
             return
@@ -1715,6 +1829,8 @@ class DailyRandomDialog(QDialog):
             if key in have or key in opened:
                 continue
             if not work.media or work.favorite or work.rel in favorite_index:
+                continue
+            if not _work_in_daily_category(work, self.category):
                 continue
             if not work.folder.exists():
                 continue
@@ -1852,11 +1968,7 @@ class FlipHistoryDialog(QDialog):
         for date, day in sorted((state.get("days") or {}).items(), reverse=True):
             if not isinstance(day, dict):
                 continue
-            flipped = [
-                key
-                for key in (day.get("flipped") or [])
-                if isinstance(key, str) and key
-            ]
+            flipped = _day_flipped_keys(day)
             if not flipped:
                 continue
             works = [works_by_key[key] for key in flipped if key in works_by_key]
@@ -3416,8 +3528,11 @@ class MainWindow(QMainWindow):
             state["last_auto_open"] = today
             save_daily_state(state)
             return
-        day = ensure_daily_cards(works, state, today, self.favorites_index)
-        if not day.get("cards"):
+        day = ensure_daily_day(works, state, today, self.favorites_index)
+        if not any(
+            (day.get("categories", {}).get(category) or {}).get("cards")
+            for category, _label in DAILY_CATEGORIES
+        ):
             return
         state["last_auto_open"] = today
         save_daily_state(state)

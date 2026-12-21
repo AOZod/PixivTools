@@ -12,6 +12,7 @@ import os
 import pickle
 import re
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -1865,6 +1866,25 @@ def _is_r18(tag: str) -> bool:
     lowered = str(tag or "").casefold()
     for word, ascii_word in R18_KEYWORDS_NORM:
         if _contains_key(lowered, word, ascii_word):
+            return True
+    return False
+
+
+R18_RATING_TAGS = {_norm(item) for item in ("R-18", "R18", "R-18G", "R18G")}
+
+
+@lru_cache(maxsize=16384)
+def is_r18_tag(tag: str) -> bool:
+    """作品判定用：分级标签（R-18/R18 等）或任一 R18 内容标签都算 R18。"""
+    key = _norm(tag)
+    if key in R18_RATING_TAGS:
+        return True
+    return _is_r18(tag)
+
+
+def is_r18_work_tags(tags) -> bool:
+    for tag in tags or []:
+        if is_r18_tag(str(tag)):
             return True
     return False
 

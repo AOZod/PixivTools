@@ -8,6 +8,7 @@ import time
 
 from config import AppConfig
 from daily_store import (
+    CATEGORY_LABELS,
     STATUS_ALREADY,
     STATUS_BAD_SLOT,
     STATUS_EMPTY,
@@ -15,6 +16,7 @@ from daily_store import (
     STATUS_OK,
     STATUS_TAKEN,
     DailyStore,
+    normalize_category,
     today_text,
 )
 from gallery_index import GalleryLibrary, Work
@@ -33,9 +35,10 @@ CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "兩": 2, "三": 
 HELP_TEXT = (
     "【Pixiv 群每日翻牌】\n"
     "/help            显示全部指令\n"
-    "/flip            随机翻一张，默认群发；已翻过则重新发送作品\n"
-    "/flip 3          指定翻 3 号牌（1~15）\n"
-    "/board           查看共享牌面与剩余名额"
+    "/flip            从非R18牌库随机翻一张，默认群发；已翻过则重新发送作品\n"
+    "/flip 3          指定翻非R18牌库的 3 号牌（1~10）\n"
+    "/R18             从 R18 牌库随机翻一张，默认群发；已翻过则重新发送作品\n"
+    "/board           查看非R18今日牌面与剩余名额"
 )
 
 
@@ -155,6 +158,12 @@ def parse_command(text: str) -> tuple[str, int | None]:
         return "board", None
     if lowered in ("我的牌", "重发", "我的作品", "补发", "mine", "my", "resend", "redeliver"):
         return "resend", None
+    r18_matched = re.match(r"^(?:r-?18)\s*(.*)$", lowered)
+    if r18_matched:
+        rest = r18_matched.group(1).strip()
+        if any(word in rest for word in ("牌面", "牌库", "剩余", "名额", "看看")) or rest in ("board", "status"):
+            return "r18_board", None
+        return "r18", _extract_slot(rest)
     matched = SLASH_FLIP_RE.match(lowered)
     if matched:
         slot = int(matched.group(1)) if matched.group(1) else None
@@ -250,11 +259,16 @@ class DailyBotService:
                 "、".join(str(gid) for gid in self.config.group_ids),
             )
         )
-        if not self._ensure_cards(today_text()):
+        today = today_text()
+        if not (self._ensure_cards(today, "normal") and self._ensure_cards(today, "r18")):
             self.log("今日牌面尚未生成，请检查图库索引是否存在")
         else:
-            claimed, total = self.store.summary(today_text())
-            self.log("今日牌面已就绪：%d/%d 已翻" % (claimed, total))
+            n_claimed, n_total = self.store.summary(today, "normal")
+            r_claimed, r_total = self.store.summary(today, "r18")
+            self.log(
+                "今日牌面已就绪：非R18 %d/%d，R18 %d/%d"
+                % (n_claimed, n_total, r_claimed, r_total)
+            )
 
     def stop(self) -> None:
         if self.server is not None:
@@ -326,9 +340,13 @@ class DailyBotService:
             return
         name = clean_name(sender.get("card") or sender.get("nickname") or str(qq))
         if command == "flip":
-            self._handle_flip(group_id, qq, name, slot, mode or "group")
+            self._handle_flip(group_id, qq, name, slot, mode or "group", category="normal")
+        elif command == "r18":
+            self._handle_flip(group_id, qq, name, slot, mode or "group", category="r18")
         elif command == "board":
-            self._handle_board(group_id)
+            self._handle_board(group_id, category="normal")
+        elif command == "r18_board":
+            self._handle_board(group_id, category="r18")
         elif command == "resend":
             self._handle_resend(group_id, qq, name, mode)
         elif command == "help":
@@ -354,7 +372,7 @@ class DailyBotService:
         command, _slot = parse_command(text)
         if command == "help":
             self._reply_private(qq, HELP_TEXT)
-        elif command in ("flip", "board", "resend"):
+        elif command in ("flip", "r18", "board", "r18_board", "resend"):
             self._reply_private(
                 qq,
                 "翻牌、查看牌面和补发作品请在服务群内 @机器人 使用；发送 /help 查看全部说明。",
@@ -374,7 +392,8 @@ class DailyBotService:
 
     # ------------------------------------------------------------ 命令
 
-    def _ensure_cards(self, today: str) -> bool:
+    def _ensure_cards(self, today: str, category: str = "normal") -> bool:
+        category = normalize_category(category)
         try:
             works = self.library.load()
         except (FileNotFoundError, ValueError) as exc:
@@ -388,6 +407,7 @@ class DailyBotService:
                 cooldown_days=self.config.cooldown_days,
                 exclude_favorites=self.config.exclude_favorites,
                 blocked_tags=self.config.blocked_tags,
+                category=category,
             )
         except Exception as exc:
             self.log("抽取今日牌面失败：%s" % exc)
@@ -401,59 +421,77 @@ class DailyBotService:
         name: str,
         slot: int | None,
         mode: str = "group",
+        category: str = "normal",
     ) -> None:
         shown = mask_name(name)
+        category = normalize_category(category)
+        cat_label = CATEGORY_LABELS.get(category, category)
+        deck_prefix = "R18 " if category == "r18" else ""
+        command = "/R18" if category == "r18" else "/flip"
+        board_hint = "/R18 牌面" if category == "r18" else "/board"
         today = today_text()
-        if not self._ensure_cards(today):
+        if not self._ensure_cards(today, category):
             self._reply(group_id, "今天的牌库还没准备好，请稍后再试或联系管理员。")
             return
-        result = self.store.claim(today, qq, name, slot, mode=mode)
+        result = self.store.claim(today, qq, name, slot, mode=mode, category=category)
         if result.status == STATUS_ALREADY:
             if result.work is None:
                 self._reply(
                     group_id,
-                    "%s，你今天已经翻过 %d 号牌了，但作品数据缺失。" % (shown, result.slot),
+                    "%s，你今天已经翻过 %s%d 号牌了，但作品数据缺失。"
+                    % (shown, deck_prefix, result.slot),
                 )
                 return
             delivery = mode
             where = "群里" if delivery == "group" else "私信"
             self._reply(
                 group_id,
-                "%s，你今天已经翻过 %d 号牌了，作品正在重新发到%s。" % (shown, result.slot, where),
+                "%s，你今天已经翻过 %s%d 号牌了，作品正在重新发到%s。"
+                % (shown, deck_prefix, result.slot, where),
             )
             self.log(
-                "%s(%s) 在群 %s 重发已翻过的 %d 号牌（%s）"
-                % (shown, qq, group_id, result.slot, "群发" if delivery == "group" else "私信")
+                "%s(%s) 在群 %s 重发已翻过的 %s%d 号牌（%s）"
+                % (
+                    shown,
+                    qq,
+                    group_id,
+                    deck_prefix,
+                    result.slot,
+                    "群发" if delivery == "group" else "私信",
+                )
             )
             ok, detail = self._send_work(qq, group_id, result.slot, result.work, delivery)
             if ok:
-                self.log("已向 %s 重发 %d 号牌（%s）" % (qq, result.slot, detail))
+                self.log("已向 %s 重发 %s%d 号牌（%s）" % (qq, deck_prefix, result.slot, detail))
             else:
-                self.log("向 %s 重发 %d 号牌失败：%s" % (qq, result.slot, detail))
+                self.log("向 %s 重发 %s%d 号牌失败：%s" % (qq, deck_prefix, result.slot, detail))
                 if delivery == "group":
                     message = "%s，作品重发到群里失败（%s）。" % (shown, detail)
                 else:
                     message = (
                         "%s，作品私信重发失败（%s）。请先添加机器人为好友，"
-                        "或发送「@机器人 /flip 群发」改为群发。" % (shown, detail)
+                        "或发送「@机器人 %s 群发」改为群发。" % (shown, detail, command)
                     )
                 self._reply(group_id, message)
             return
         if result.status == STATUS_FULL:
-            self._reply(group_id, "今天的 %d 个名额已经翻完啦，明天再来吧。" % result.total)
+            self._reply(
+                group_id,
+                "今天的 %d 个%s名额已经翻完啦，明天再来吧。" % (result.total, cat_label),
+            )
             return
         if result.status == STATUS_TAKEN:
             self._reply(
                 group_id,
-                "%d 号牌已经被翻走了，当前还剩 %d 个名额。发送「@机器人 /board」查看牌面。"
-                % (result.slot, result.remaining),
+                "%s%d 号牌已经被翻走了，当前还剩 %d 个名额。发送「@机器人 %s」查看牌面。"
+                % (deck_prefix, result.slot, result.remaining, board_hint),
             )
             return
         if result.status == STATUS_BAD_SLOT:
             self._reply(
                 group_id,
-                "牌面只有 1~%d 号，发送「@机器人 /board」可以查看。"
-                % (result.card_count or result.total),
+                "牌面只有 1~%d 号，发送「@机器人 %s」可以查看。"
+                % (result.card_count or result.total, board_hint),
             )
             return
         if result.status == STATUS_EMPTY:
@@ -461,44 +499,56 @@ class DailyBotService:
             return
 
         if result.mode == "group":
-            notice = "%s 翻开了 %d 号牌，还剩 %d 个名额。作品聊天记录正在发到群里。"
+            notice = "%s 翻开了 %s%d 号牌，还剩 %d 个名额。作品聊天记录正在发到群里。"
         else:
-            notice = "%s 翻开了 %d 号牌，还剩 %d 个名额。作品正在通过私信发送。"
-        self._reply(group_id, notice % (shown, result.slot, result.remaining))
+            notice = "%s 翻开了 %s%d 号牌，还剩 %d 个名额。作品正在通过私信发送。"
+        self._reply(group_id, notice % (shown, deck_prefix, result.slot, result.remaining))
         self._resend_at[qq] = time.monotonic()
         self.log(
-            "%s(%s) 在群 %s 翻开 %d 号牌（%s）"
-            % (shown, qq, group_id, result.slot, "群发" if result.mode == "group" else "私信")
+            "%s(%s) 在群 %s 翻开 %s%d 号牌（%s）"
+            % (
+                shown,
+                qq,
+                group_id,
+                deck_prefix,
+                result.slot,
+                "群发" if result.mode == "group" else "私信",
+            )
         )
         ok, detail = self._send_work(qq, group_id, result.slot, result.work, result.mode)
         if ok:
-            self.log("已向 %s 发送 %d 号牌（%s）" % (qq, result.slot, detail))
+            self.log("已向 %s 发送 %s%d 号牌（%s）" % (qq, deck_prefix, result.slot, detail))
         else:
-            self.log("向 %s 发送 %d 号牌失败：%s" % (qq, result.slot, detail))
+            self.log("向 %s 发送 %s%d 号牌失败：%s" % (qq, deck_prefix, result.slot, detail))
             if result.mode == "group":
-                message = "%s，作品发到群里失败（%s）。发送「@机器人 /mine」可重试。" % (shown, detail)
+                message = "%s，作品发到群里失败（%s）。发送「@机器人 %s」可重试。" % (
+                    shown,
+                    detail,
+                    command,
+                )
             else:
                 message = (
                     "%s，作品私信发送失败（%s）。请先添加机器人为好友，"
-                    "或发送「@机器人 /mine 群发」改为群发。" % (shown, detail)
+                    "或发送「@机器人 %s 群发」改为群发。" % (shown, detail, command)
                 )
             self._reply(group_id, message)
 
-    def _handle_board(self, group_id: int) -> None:
+    def _handle_board(self, group_id: int, category: str = "normal") -> None:
+        category = normalize_category(category)
+        cat_label = CATEGORY_LABELS.get(category, category)
         today = today_text()
-        if not self._ensure_cards(today):
+        if not self._ensure_cards(today, category):
             self._reply(group_id, "今天的牌库还没准备好，请稍后再试或联系管理员。")
             return
-        day = self.store.day(today)
+        day = self.store.day(today, category)
         cards = day["cards"]
         claims = day["claims"]
-        local_flipped = set(day.get("local_flipped") or [])
         group_limit = int(day.get("group_limit") or 10)
         if not cards:
             self._reply(group_id, "今天的牌库还没准备好，请稍后再试或联系管理员。")
             return
         lines = [
-            "【今日牌面】%s" % today[5:],
+            "【今日牌面 · %s】%s" % (cat_label, today[5:]),
             "群友已翻 %d/%d，剩余 %d 个名额"
             % (
                 len(claims),
@@ -510,13 +560,12 @@ class DailyBotService:
             claim = claims.get(key)
             if isinstance(claim, dict):
                 lines.append("%d. 已翻（%s）" % (index, mask_name(claim.get("name"))))
-            elif key in local_flipped:
-                lines.append("%d. 已翻（本地）" % index)
             else:
                 lines.append("%d. 待翻" % index)
+        command = "/R18" if category == "r18" else "/flip"
         lines.append(
-            "发送「@机器人 /flip」随机占一张（默认群发，已翻过会重发作品）；"
-            "「@机器人 /flip 3」指定牌号。"
+            "发送「@机器人 %s」随机占一张（默认群发，已翻过会重发作品）；"
+            "「@机器人 %s 3」指定牌号。" % (command, command)
         )
         self._reply(group_id, "\n".join(lines))
 
@@ -529,11 +578,21 @@ class DailyBotService:
     ) -> None:
         shown = mask_name(name)
         today = today_text()
-        slot, work = self.store.claim_of(today, qq)
-        if not slot or work is None:
-            self._reply(group_id, "%s，你今天还没有翻牌，发送「@机器人 /flip」即可占一张。" % shown)
+        found_category = ""
+        slot = 0
+        work = None
+        for category in ("normal", "r18"):
+            slot, work = self.store.claim_of(today, qq, category)
+            if slot and work is not None:
+                found_category = category
+                break
+        if not found_category:
+            self._reply(
+                group_id,
+                "%s，你今天还没有翻牌，发送「@机器人 /flip」即可占一张。" % shown,
+            )
             return
-        delivery = mode or self.store.claim_mode(today, qq)
+        delivery = mode or self.store.claim_mode(today, qq, found_category)
         now = time.monotonic()
         last = self._resend_at.get(qq, 0.0)
         if now - last < self.resend_interval:
@@ -541,10 +600,14 @@ class DailyBotService:
             return
         self._resend_at[qq] = now
         ok, detail = self._send_work(qq, group_id, slot, work, delivery)
+        deck_prefix = "R18 " if found_category == "r18" else ""
         if ok:
             where = "发到群里" if delivery == "group" else "私信"
-            self._reply(group_id, "%s，已重新%s %d 号牌，请查看。" % (shown, where, slot))
-            self.log("重发 %s 的 %d 号牌（%s）" % (qq, slot, detail))
+            self._reply(
+                group_id,
+                "%s，已重新%s %s%d 号牌，请查看。" % (shown, where, deck_prefix, slot),
+            )
+            self.log("重发 %s 的 %s%d 号牌（%s）" % (qq, deck_prefix, slot, detail))
         else:
             self._reply(group_id, "%s，发送失败（%s），请稍后再试。" % (shown, detail))
 

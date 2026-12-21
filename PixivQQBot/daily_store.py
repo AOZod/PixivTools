@@ -1,7 +1,6 @@
-"""每日共享牌库与占牌记录：与本地图库 daily_random.json 同步。
+"""QQ 群每日牌库与占牌记录：非 R18 / R18 两套独立 10 张牌。
 
-共享牌库每天 15 张牌；本地图库最多翻开 5 张，QQ 机器人服务群合计最多占 10 张。
-任一边翻过的牌另一边视为已翻；群友翻牌记录 QQ/昵称，本地翻牌只标记已翻。
+与本地图库每日随机互不互通；默认翻牌只翻非 R18，/R18 指令翻 R18 牌库。
 """
 
 from __future__ import annotations
@@ -15,12 +14,15 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from config import DAILY_FILE, GALLERY_DAILY_FILE
+from config import DAILY_FILE
 from gallery_index import Work, candidates
+from r18_rules import is_r18_work_tags
 
-STATE_VERSION = 1
-SHARED_CARD_COUNT = 15
+STATE_VERSION = 2
+CARD_COUNT = 10
 GROUP_CLAIM_LIMIT = 10
+CATEGORIES = ("normal", "r18")
+CATEGORY_LABELS = {"normal": "非R18", "r18": "R18"}
 
 STATUS_OK = "ok"
 STATUS_ALREADY = "already"
@@ -40,6 +42,7 @@ class ClaimResult:
     remaining: int = 0
     mode: str = "group"
     card_count: int = 0
+    category: str = "normal"
 
 
 def normalize_mode(mode: str) -> str:
@@ -47,6 +50,13 @@ def normalize_mode(mode: str) -> str:
     if value in ("private", "私信"):
         return "private"
     return "group"
+
+
+def normalize_category(category: str | None) -> str:
+    value = str(category or "").strip().casefold()
+    if value in ("r18", "r-18", "r18牌库"):
+        return "r18"
+    return "normal"
 
 
 def today_text() -> str:
@@ -58,9 +68,8 @@ def _clean_name(name: str) -> str:
     return text or "群友"
 
 
-def shared_key(work: Work) -> str:
-    """与 PixivGallery 的 daily_key 保持一致。"""
-    return work.work_id or str(work.folder)
+def _work_category(work: Work) -> str:
+    return "r18" if is_r18_work_tags(work.tags) else "normal"
 
 
 def _clamp_group_limit(value, default: int = GROUP_CLAIM_LIMIT) -> int:
@@ -71,95 +80,179 @@ def _clamp_group_limit(value, default: int = GROUP_CLAIM_LIMIT) -> int:
     return max(1, min(GROUP_CLAIM_LIMIT, number))
 
 
-def _normalize_day(day) -> dict:
-    if not isinstance(day, dict):
-        day = {}
-    cards_raw = day.get("cards")
-    cards = [
-        key for key in (cards_raw if isinstance(cards_raw, list) else [])
-        if isinstance(key, str) and key
-    ]
-    flipped_raw = day.get("flipped")
-    flipped: list[str] = []
-    for key in (flipped_raw if isinstance(flipped_raw, list) else []):
-        if isinstance(key, str) and key and key not in flipped:
-            flipped.append(key)
-    local_raw = day.get("local_flipped")
-    if isinstance(local_raw, list):
-        local_flipped: list[str] = []
-        for key in local_raw:
-            if isinstance(key, str) and key and key not in local_flipped:
-                local_flipped.append(key)
-    else:
-        local_flipped = list(flipped)
-    claims_raw = day.get("claims")
+def _normalize_category_data(cat) -> dict:
+    if not isinstance(cat, dict):
+        cat = {}
+    cards_raw = cat.get("cards")
+    cards: list[str] = []
+    for key in (cards_raw if isinstance(cards_raw, list) else []):
+        if isinstance(key, str) and key and key not in cards:
+            cards.append(key)
+    claims_raw = cat.get("claims")
     claims: dict[str, dict] = {}
     if isinstance(claims_raw, dict):
         for key, claim in claims_raw.items():
-            if isinstance(key, str) and isinstance(claim, dict):
+            if isinstance(key, str) and key and isinstance(claim, dict):
                 claims[key] = dict(claim)
-    work_data_raw = day.get("work_data")
+    work_data_raw = cat.get("work_data")
     work_data = {
         str(key): dict(value)
         for key, value in (work_data_raw.items() if isinstance(work_data_raw, dict) else [])
         if isinstance(key, str) and isinstance(value, dict)
     }
-    for key in local_flipped:
-        if key not in flipped:
-            flipped.append(key)
-    for key in claims:
-        if key not in flipped:
-            flipped.append(key)
-    day["cards"] = cards
-    day["flipped"] = flipped
-    day["local_flipped"] = local_flipped
-    day["claims"] = claims
-    day["work_data"] = work_data
-    day["group_limit"] = _clamp_group_limit(day.get("group_limit"))
-    return day
+    return {
+        "cards": cards,
+        "claims": claims,
+        "work_data": work_data,
+        "group_limit": _clamp_group_limit(cat.get("group_limit")),
+    }
 
 
 class DailyStore:
-    def __init__(
-        self,
-        path: Path | None = None,
-        legacy_path: Path | None = None,
-    ):
-        if path is None:
-            self.path = Path(GALLERY_DAILY_FILE)
-            self._legacy_path = Path(DAILY_FILE) if legacy_path is None else Path(legacy_path)
-        else:
-            self.path = Path(path)
-            self._legacy_path = Path(legacy_path) if legacy_path is not None else None
+    def __init__(self, path: Path | None = None):
+        self.path = Path(path) if path is not None else Path(DAILY_FILE)
         self._lock = threading.RLock()
         self._works_by_key: dict[str, Work] = {}
+        self._needs_save = False
         self.state = self._load()
-        self._migrate_legacy()
-        self.reload()
+        if self._needs_save:
+            self._save()
 
     # ------------------------------------------------------------ 读写
+
+    def _empty_state(self) -> dict:
+        return {"version": STATE_VERSION, "days": {}, "history": {}}
 
     def _load(self) -> dict:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}
-        if not isinstance(data, dict) or int(data.get("version") or 0) != STATE_VERSION:
-            data = {"version": STATE_VERSION, "days": {}, "opened": {}, "last_auto_open": ""}
-        if not isinstance(data.get("days"), dict):
-            data["days"] = {}
-        if not isinstance(data.get("opened"), dict):
-            data["opened"] = {}
-        if not isinstance(data.get("last_auto_open"), str):
-            data["last_auto_open"] = ""
-        return data
+        if not isinstance(data, dict):
+            data = {}
+        version = int(data.get("version") or 0)
+        if version == STATE_VERSION:
+            return self._normalize_state(data)
+        if isinstance(data.get("days"), dict):
+            migrated = self._migrate_v1(data)
+            if migrated is not None:
+                self._needs_save = True
+                return migrated
+        return self._empty_state()
 
-    def reload(self) -> None:
-        with self._lock:
-            self._reload_locked()
+    def _normalize_state(self, data: dict) -> dict:
+        state = {
+            "version": STATE_VERSION,
+            "days": {},
+            "history": {},
+        }
+        history_raw = data.get("history")
+        if isinstance(history_raw, dict):
+            state["history"] = {
+                str(key): str(stamp)
+                for key, stamp in history_raw.items()
+                if isinstance(key, str) and key and isinstance(stamp, str) and stamp
+            }
+        days_raw = data.get("days")
+        if isinstance(days_raw, dict):
+            for stamp, day in days_raw.items():
+                if not isinstance(stamp, str) or not isinstance(day, dict):
+                    continue
+                cats_raw = day.get("categories")
+                if not isinstance(cats_raw, dict):
+                    continue
+                state["days"][stamp] = {
+                    "categories": {
+                        category: _normalize_category_data(cats_raw.get(category))
+                        for category in CATEGORIES
+                    }
+                }
+        return state
 
-    def _reload_locked(self) -> None:
-        self.state = self._load()
+    def _migrate_v1(self, data: dict) -> dict | None:
+        """把旧版单牌库 daily.json 拆分为非 R18 / R18 两套独立牌库。"""
+        old_days = data.get("days")
+        if not isinstance(old_days, dict):
+            return None
+        state = self._empty_state()
+        history_raw = data.get("history")
+        if isinstance(history_raw, dict):
+            state["history"] = {
+                str(key): str(stamp)
+                for key, stamp in history_raw.items()
+                if isinstance(key, str) and key and isinstance(stamp, str) and stamp
+            }
+        for stamp, old_day in old_days.items():
+            if not isinstance(stamp, str) or not isinstance(old_day, dict):
+                continue
+            old_cards = old_day.get("cards") if isinstance(old_day.get("cards"), list) else []
+            cards_by_key: dict[str, dict] = {}
+            keys: list[str] = []
+            for card in old_cards:
+                if not isinstance(card, dict):
+                    continue
+                key = str(card.get("key") or "").strip()
+                work_id = str(card.get("work_id") or "").strip()
+                folder = str(card.get("folder") or "").strip()
+                if not key:
+                    key = "id:%s" % work_id if work_id else ("dir:%s" % folder.casefold() if folder else "")
+                if not key or key in cards_by_key:
+                    continue
+                item = dict(card)
+                item.setdefault("key", key)
+                cards_by_key[key] = item
+                keys.append(key)
+            if not keys:
+                continue
+            categories = {
+                category: {"cards": [], "claims": {}, "work_data": {}, "group_limit": GROUP_CLAIM_LIMIT}
+                for category in CATEGORIES
+            }
+            key_category: dict[str, str] = {}
+            for key in keys:
+                item = cards_by_key[key]
+                category = "r18" if is_r18_work_tags(item.get("tags") or []) else "normal"
+                key_category[key] = category
+                categories[category]["cards"].append(key)
+                categories[category]["work_data"][key] = item
+
+            slot_to_key = {index + 1: key for index, key in enumerate(keys)}
+            old_users = old_day.get("users") if isinstance(old_day.get("users"), dict) else {}
+            qq_slot: dict[str, int] = {}
+            for qq_text, slot_value in old_users.items():
+                try:
+                    qq_slot[str(int(qq_text))] = int(slot_value)
+                except (TypeError, ValueError):
+                    continue
+            old_claims = old_day.get("claims") if isinstance(old_day.get("claims"), dict) else {}
+            for slot_text, info in old_claims.items():
+                if not isinstance(info, dict):
+                    continue
+                try:
+                    slot = int(info.get("slot") or slot_text)
+                except (TypeError, ValueError):
+                    continue
+                key = slot_to_key.get(slot)
+                if not key:
+                    continue
+                category = key_category[key]
+                qq = int(info.get("qq") or 0)
+                if not qq:
+                    for qq_text, mapped_slot in qq_slot.items():
+                        if mapped_slot == slot:
+                            qq = int(qq_text)
+                            break
+                claim = {
+                    "qq": qq,
+                    "name": _clean_name(info.get("name")),
+                    "slot": categories[category]["cards"].index(key) + 1,
+                    "work": key,
+                    "time": str(info.get("time") or ""),
+                    "mode": normalize_mode(info.get("mode") or "group"),
+                }
+                categories[category]["claims"][key] = claim
+            state["days"][stamp] = {"categories": categories}
+        return state
 
     def _save(self) -> None:
         try:
@@ -169,125 +262,60 @@ class DailyStore:
             tmp = self.path.with_name(self.path.name + ".tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             os.replace(tmp, self.path)
+            self._needs_save = False
         except OSError:
             pass
 
-    def _migrate_legacy(self) -> None:
-        """把旧版机器人独立的 daily.json 合并到共享图库每日状态。"""
-        legacy_path = self._legacy_path
-        if legacy_path is None or not legacy_path.is_file():
-            return
-        try:
-            legacy = json.loads(legacy_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return
-        if not isinstance(legacy, dict):
-            return
-        legacy_days = legacy.get("days")
-        if not isinstance(legacy_days, dict) or not legacy_days:
-            return
-        changed = False
+    def reload(self) -> None:
         with self._lock:
             self._reload_locked()
-            for stamp, old_day in legacy_days.items():
-                if not isinstance(stamp, str) or not isinstance(old_day, dict):
-                    continue
-                shared_day = self.state["days"].get(stamp)
-                if isinstance(shared_day, dict) and shared_day.get("cards"):
-                    continue
-                old_cards = old_day.get("cards") if isinstance(old_day.get("cards"), list) else []
-                cards: list[str] = []
-                work_data: dict[str, dict] = {}
-                for card in old_cards:
-                    if not isinstance(card, dict):
-                        continue
-                    key = str(card.get("work_id") or card.get("folder") or "").strip()
-                    if not key or key in cards:
-                        continue
-                    cards.append(key)
-                    work_data[key] = card
-                if not cards:
-                    continue
-                old_claims = old_day.get("claims") if isinstance(old_day.get("claims"), dict) else {}
-                old_users = old_day.get("users") if isinstance(old_day.get("users"), dict) else {}
-                qq_slot: dict[str, int] = {}
-                for qq_text, slot_value in old_users.items():
-                    try:
-                        qq_slot[str(int(qq_text))] = int(slot_value)
-                    except (TypeError, ValueError):
-                        continue
-                claims: dict[str, dict] = {}
-                for slot_text, info in old_claims.items():
-                    if not isinstance(info, dict):
-                        continue
-                    try:
-                        slot = int(slot_text)
-                    except (TypeError, ValueError):
-                        continue
-                    if not (1 <= slot <= len(cards)):
-                        continue
-                    key = cards[slot - 1]
-                    qq = int(info.get("qq") or 0)
-                    if not qq:
-                        for qq_text, mapped_slot in qq_slot.items():
-                            if mapped_slot == slot:
-                                qq = int(qq_text)
-                                break
-                    claim = {
-                        "qq": qq,
-                        "name": _clean_name(info.get("name")),
-                        "slot": slot,
-                        "work": key,
-                        "time": str(info.get("time") or ""),
-                        "mode": normalize_mode(info.get("mode") or "group"),
-                    }
-                    claims[key] = claim
-                    self.state["opened"].setdefault(key, stamp)
-                day = _normalize_day({
-                    "cards": cards,
-                    "flipped": list(claims.keys()),
-                    "local_flipped": [],
-                    "claims": claims,
-                    "work_data": work_data,
-                    "group_limit": GROUP_CLAIM_LIMIT,
-                })
-                self.state["days"][stamp] = day
-                changed = True
-            if changed:
-                self._save()
 
-    def _get_day(self, today: str) -> dict:
+    def _reload_locked(self) -> None:
+        self.state = self._load()
+
+    def _get_day_locked(self, today: str) -> dict:
         day = self.state["days"].get(today)
         if not isinstance(day, dict):
-            day = _normalize_day({})
+            day = {"categories": {category: _normalize_category_data({}) for category in CATEGORIES}}
             self.state["days"][today] = day
         else:
-            day = _normalize_day(day)
+            cats = day.get("categories")
+            if not isinstance(cats, dict):
+                cats = {}
+            day["categories"] = {
+                category: _normalize_category_data(cats.get(category))
+                for category in CATEGORIES
+            }
             self.state["days"][today] = day
         return day
 
+    def _get_category_locked(self, today: str, category: str) -> dict:
+        day = self._get_day_locked(today)
+        return day["categories"][normalize_category(category)]
+
     # ------------------------------------------------------------ 查询
 
-    def day(self, today: str | None = None) -> dict:
+    def day(self, today: str | None = None, category: str = "normal") -> dict:
         today = today or today_text()
         with self._lock:
             self._reload_locked()
-            day = self._get_day(today)
-            self.state["days"][today] = day
-            return day
+            cat = self._get_category_locked(today, category)
+            self.state["days"][today]["categories"][normalize_category(category)] = cat
+            return cat
 
-    def summary(self, today: str | None = None) -> tuple[int, int]:
+    def summary(self, today: str | None = None, category: str = "normal") -> tuple[int, int]:
         today = today or today_text()
         with self._lock:
             self._reload_locked()
             raw = self.state["days"].get(today)
             if not isinstance(raw, dict):
                 return 0, GROUP_CLAIM_LIMIT
-            day = _normalize_day(raw)
-            return len(day["claims"]), int(day["group_limit"])
+            cats = raw.get("categories") if isinstance(raw.get("categories"), dict) else {}
+            cat = _normalize_category_data(cats.get(normalize_category(category)))
+            return len(cat["claims"]), int(cat["group_limit"])
 
-    def _work_from_day(self, day: dict, key: str, slot: int = 0) -> Work | None:
-        data = day.get("work_data", {}).get(key)
+    def _work_from_cat(self, cat: dict, key: str, slot: int = 0) -> Work | None:
+        data = cat.get("work_data", {}).get(key)
         if isinstance(data, dict):
             try:
                 return Work.from_dict(data)
@@ -295,21 +323,22 @@ class DailyStore:
                 pass
         return self._works_by_key.get(key)
 
-    def work_at(self, today: str, slot: int) -> Work | None:
+    def work_at(self, today: str, slot: int, category: str = "normal") -> Work | None:
         with self._lock:
             self._reload_locked()
-            day = self._get_day(today)
-            cards = day["cards"]
+            cat = self._get_category_locked(today, category)
+            cards = cat["cards"]
             if 1 <= slot <= len(cards):
-                return self._work_from_day(day, cards[slot - 1], slot)
+                return self._work_from_cat(cat, cards[slot - 1], slot)
             return None
 
-    def claim_of(self, today: str, qq: int) -> tuple[int, Work | None]:
+    def claim_of(self, today: str, qq: int, category: str = "normal") -> tuple[int, Work | None]:
         with self._lock:
             self._reload_locked()
-            day = self._get_day(today)
+            cat = self._get_category_locked(today, category)
             qq_text = str(int(qq))
-            for key, claim in day["claims"].items():
+            cards = cat["cards"]
+            for key, claim in cat["claims"].items():
                 if str(claim.get("qq")) != qq_text:
                     continue
                 try:
@@ -317,32 +346,32 @@ class DailyStore:
                 except (TypeError, ValueError):
                     slot = 0
                 if not slot:
-                    slot = day["cards"].index(key) + 1 if key in day["cards"] else 0
-                return slot, self._work_from_day(day, key, slot)
+                    slot = cards.index(key) + 1 if key in cards else 0
+                return slot, self._work_from_cat(cat, key, slot)
             return 0, None
 
-    def claimed_by(self, today: str, slot: int) -> dict | None:
+    def claimed_by(self, today: str, slot: int, category: str = "normal") -> dict | None:
         with self._lock:
             self._reload_locked()
-            day = self._get_day(today)
-            cards = day["cards"]
+            cat = self._get_category_locked(today, category)
+            cards = cat["cards"]
             if not (1 <= slot <= len(cards)):
                 return None
             key = cards[slot - 1]
-            claim = day["claims"].get(key)
+            claim = cat["claims"].get(key)
             if isinstance(claim, dict):
                 return claim
-            for value in day["claims"].values():
+            for value in cat["claims"].values():
                 if isinstance(value, dict) and int(value.get("slot") or 0) == slot:
                     return value
             return None
 
-    def claim_mode(self, today: str, qq: int) -> str:
+    def claim_mode(self, today: str, qq: int, category: str = "normal") -> str:
         with self._lock:
             self._reload_locked()
-            day = self._get_day(today)
+            cat = self._get_category_locked(today, category)
             qq_text = str(int(qq))
-            for claim in day["claims"].values():
+            for claim in cat["claims"].values():
                 if str(claim.get("qq")) == qq_text:
                     return normalize_mode(claim.get("mode") or "group")
             return "group"
@@ -358,35 +387,43 @@ class DailyStore:
         exclude_favorites: bool = True,
         blocked_tags=None,
         check_exists: bool = True,
+        category: str = "normal",
     ) -> dict:
-        """读取并同步本地图库的共享牌库；不足 15 张时补足。"""
+        """准备指定分类当天的 10 张牌；不足时按分类、收藏/屏蔽与冷却补足。"""
         today = today or today_text()
-        work_map = {shared_key(work): work for work in works if shared_key(work)}
+        category = normalize_category(category)
+        work_map = {work.key: work for work in works if work.key}
         self._works_by_key.update(work_map)
         group_limit = _clamp_group_limit(slot_count)
         with self._lock:
             self._reload_locked()
-            day = self._get_day(today)
-            day["group_limit"] = group_limit
-            cards = day["cards"]
+            cat = self._get_category_locked(today, category)
+            cat["group_limit"] = group_limit
             changed = False
-            if len(cards) < SHARED_CARD_COUNT:
+
+            cards = [key for key in cat["cards"] if key in work_map]
+            if len(cards) != len(cat["cards"]):
+                changed = True
+            if len(cards) < CARD_COUNT:
                 have = set(cards)
-                pool = candidates(works, blocked_tags, exclude_favorites)
+                pool = [
+                    work for work in candidates(works, blocked_tags, exclude_favorites)
+                    if _work_category(work) == category
+                ]
                 recent = self._recent_keys(today, cooldown_days)
                 fresh = [
                     work for work in pool
-                    if shared_key(work) not in have and shared_key(work) not in recent
+                    if work.key not in have and work.key not in recent
                 ]
-                fallback = [work for work in pool if shared_key(work) not in have]
+                fallback = [work for work in pool if work.key not in have]
                 random.shuffle(fresh)
                 random.shuffle(fallback)
                 added = 0
                 for source in (fresh, fallback):
                     for work in source:
-                        if len(cards) >= SHARED_CARD_COUNT:
+                        if len(cards) >= CARD_COUNT:
                             break
-                        key = shared_key(work)
+                        key = work.key
                         if not key or key in have:
                             continue
                         if check_exists and not self._usable(work):
@@ -394,11 +431,12 @@ class DailyStore:
                         cards.append(key)
                         have.add(key)
                         added += 1
-                    if len(cards) >= SHARED_CARD_COUNT:
+                    if len(cards) >= CARD_COUNT:
                         break
                 if added:
                     changed = True
-            work_data = day.get("work_data") or {}
+
+            work_data = cat.get("work_data") or {}
             for key in list(work_data.keys()):
                 if key not in cards:
                     work_data.pop(key, None)
@@ -410,13 +448,16 @@ class DailyStore:
                     if work_data.get(key) != data:
                         work_data[key] = data
                         changed = True
-            day["work_data"] = work_data
-            day["cards"] = cards
-            day = _normalize_day(day)
-            self.state["days"][today] = day
+            for key in cards:
+                if self.state["history"].get(key) != today:
+                    changed = True
+                self.state["history"][key] = today
+            cat["cards"] = cards
+            cat["work_data"] = work_data
+            self.state["days"][today]["categories"][category] = cat
             if changed or not self.path.exists():
                 self._save()
-            return day
+            return cat
 
     @staticmethod
     def _usable(work: Work) -> bool:
@@ -433,7 +474,7 @@ class DailyStore:
         except ValueError:
             return set()
         recent: set[str] = set()
-        for key, stamp in self.state.get("opened", {}).items():
+        for key, stamp in self.state.get("history", {}).items():
             try:
                 if date.fromisoformat(str(stamp)) >= cutoff:
                     recent.add(str(key))
@@ -450,15 +491,17 @@ class DailyStore:
         name: str,
         slot: int | None = None,
         mode: str = "group",
+        category: str = "normal",
     ) -> ClaimResult:
         mode = normalize_mode(mode)
+        category = normalize_category(category)
         with self._lock:
             self._reload_locked()
-            day = self._get_day(today)
-            cards = day["cards"]
+            cat = self._get_category_locked(today, category)
+            cards = cat["cards"]
             total_cards = len(cards)
-            claims = day["claims"]
-            group_limit = int(day["group_limit"])
+            claims = cat["claims"]
+            group_limit = int(cat["group_limit"])
             qq_text = str(int(qq))
 
             for key, claim in claims.items():
@@ -473,15 +516,18 @@ class DailyStore:
                 return ClaimResult(
                     STATUS_ALREADY,
                     slot=existing_slot,
-                    work=self._work_from_day(day, key, existing_slot),
+                    work=self._work_from_cat(cat, key, existing_slot),
                     total=group_limit,
                     claimed=len(claims),
                     remaining=max(0, group_limit - len(claims)),
                     mode=normalize_mode(claim.get("mode") or "group"),
                     card_count=total_cards,
+                    category=category,
                 )
             if total_cards <= 0:
-                return ClaimResult(STATUS_EMPTY, total=group_limit, card_count=0)
+                return ClaimResult(
+                    STATUS_EMPTY, total=group_limit, card_count=0, category=category
+                )
             if len(claims) >= group_limit:
                 return ClaimResult(
                     STATUS_FULL,
@@ -489,6 +535,7 @@ class DailyStore:
                     claimed=len(claims),
                     remaining=0,
                     card_count=total_cards,
+                    category=category,
                 )
 
             if slot is not None:
@@ -499,9 +546,10 @@ class DailyStore:
                         claimed=len(claims),
                         remaining=max(0, group_limit - len(claims)),
                         card_count=total_cards,
+                        category=category,
                     )
                 key = cards[slot - 1]
-                if key in claims or key in day["flipped"]:
+                if key in claims:
                     return ClaimResult(
                         STATUS_TAKEN,
                         slot=slot,
@@ -509,11 +557,12 @@ class DailyStore:
                         claimed=len(claims),
                         remaining=max(0, group_limit - len(claims)),
                         card_count=total_cards,
+                        category=category,
                     )
             else:
                 free = [
                     index for index in range(1, total_cards + 1)
-                    if cards[index - 1] not in claims and cards[index - 1] not in day["flipped"]
+                    if cards[index - 1] not in claims
                 ]
                 if not free:
                     return ClaimResult(
@@ -522,6 +571,7 @@ class DailyStore:
                         claimed=len(claims),
                         remaining=max(0, group_limit - len(claims)),
                         card_count=total_cards,
+                        category=category,
                     )
                 slot = random.choice(free)
                 key = cards[slot - 1]
@@ -534,18 +584,18 @@ class DailyStore:
                 "time": time.strftime("%H:%M:%S"),
                 "mode": mode,
             }
-            if key not in day["flipped"]:
-                day["flipped"].append(key)
-            self.state["opened"].setdefault(key, today)
-            self.state["days"][today] = day
+            cat["claims"] = claims
+            cat["cards"] = cards
+            self.state["days"][today]["categories"][category] = cat
             self._save()
             return ClaimResult(
                 STATUS_OK,
                 slot=slot,
-                work=self._work_from_day(day, key, slot),
+                work=self._work_from_cat(cat, key, slot),
                 total=group_limit,
                 claimed=len(claims),
                 remaining=max(0, group_limit - len(claims)),
                 mode=mode,
                 card_count=total_cards,
+                category=category,
             )

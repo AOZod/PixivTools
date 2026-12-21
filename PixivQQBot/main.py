@@ -109,7 +109,7 @@ HELP_DEPLOY = """1. 下载并安装 NapCatQQ（GitHub：NapNeko/NapCatQQ Release
    · HTTP 服务器：主机 127.0.0.1，端口 3000，并设置一个 Token；
    · HTTP 客户端（事件上报）：地址 http://127.0.0.1:5701/event，启用上报。
 
-3. 在本程序填写相同的地址、Token、群号与监听端口，保存后点击「启动服务」。需要同时服务多个群聊时，群号之间用逗号或空格分隔；所有服务群共用同一套每日牌库与名额，并与本地图库每日随机共享 15 张牌。
+3. 在本程序填写相同的地址、Token、群号与监听端口，保存后点击「启动服务」。需要同时服务多个群聊时，群号之间用逗号或空格分隔；所有服务群共用同一套每日牌库与名额。每日牌库分为非R18与R18各 10 张，与本地图库每日随机互不互通。
 
 4. 机器人 QQ 需要先加入你的群；默认把作品群发到当前群，也可以加「私信」参数改用私信（需要添加机器人为好友或群临时会话支持）。
 
@@ -196,7 +196,7 @@ class MainWindow(QMainWindow):
         title = QLabel("Pixiv 群每日翻牌")
         title.setObjectName("Title")
         subtitle = QLabel(
-            "与本地图库共享每日 15 张牌；群友合计最多翻 %d 张，本地最多翻 5 张，默认群发"
+            "每日非R18与R18各 10 张牌，群友每类最多翻 %d 张，默认群发"
             % self.config.slot_count
         )
         subtitle.setObjectName("Subtitle")
@@ -304,7 +304,7 @@ class MainWindow(QMainWindow):
         self.max_media_spin.setSuffix(" 个")
         row = self._add_field(grid2, row, "单个作品最多发送", self.max_media_spin)
 
-        hint = QLabel("本地图库每日共享 15 张牌：本地最多翻 5 张，群友合计最多翻 10 张（本项上限 10）；最多发送填 0 表示发送全部文件。")
+        hint = QLabel("非R18与R18两套牌库各自独立，群友每类最多翻 10 张（本项上限 10）；最多发送填 0 表示发送全部文件。")
         hint.setObjectName("Muted")
         hint.setWordWrap(True)
         grid2.addWidget(hint, row, 0, 1, 2)
@@ -380,8 +380,8 @@ class MainWindow(QMainWindow):
         right_layout.addWidget(self.log_view, 1)
 
         tip = QLabel(
-            "群内 @机器人 后发送「/help」查看全部指令，例如「/flip」「/flip 3」「/board」；"
-            "支持中文模糊指令；默认群发，末尾加「私信」改为私信发送；已翻过再发 /flip 会重发作品。"
+            "群内 @机器人 后发送「/help」查看全部指令，例如「/flip」「/flip 3」「/R18」「/board」；"
+            "支持中文模糊指令；默认群发，末尾加「私信」改为私信发送；已翻过再发会重发作品。"
         )
         tip.setObjectName("Muted")
         tip.setWordWrap(True)
@@ -578,10 +578,17 @@ class MainWindow(QMainWindow):
             self.store.reload()
         except Exception:
             pass
-        claimed, total = self.store.summary(today_text())
-        self.today_label.setText("今日 %d/%d" % (claimed, total))
+        n_claimed, n_total = self.store.summary(today_text(), "normal")
+        r_claimed, r_total = self.store.summary(today_text(), "r18")
+        summary_text = "今日 非R18 %d/%d · R18 %d/%d" % (
+            n_claimed,
+            n_total,
+            r_claimed,
+            r_total,
+        )
+        self.today_label.setText(summary_text)
         if self.service and self.service.running:
-            self.tray.setToolTip("%s｜运行中｜今日 %d/%d" % (APP_NAME, claimed, total))
+            self.tray.setToolTip("%s｜运行中｜%s" % (APP_NAME, summary_text))
 
     def log_from_service(self, text: str) -> None:
         write_log(text)
