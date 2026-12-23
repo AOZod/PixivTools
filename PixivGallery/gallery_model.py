@@ -848,8 +848,9 @@ class InfiniteRandomSession:
                 continue
             # 无限随机按文件夹路径区分作品：同一作品 ID 可能存在多个日期文件夹。
             key = work.key
-            if key not in self._works:
-                self._works[key] = work
+            if key in self._works:
+                continue
+            self._works[key] = work
         self._rng = rng or random.SystemRandom()
         self.remaining: list[str] = []
         self.current_key = ""
@@ -862,8 +863,111 @@ class InfiniteRandomSession:
     def has_works(self) -> bool:
         return bool(self._works)
 
+    @staticmethod
+    def _available(work: Work | None) -> bool:
+        if work is None or not work.media:
+            return False
+        try:
+            return work.folder.exists()
+        except OSError:
+            return False
+
+    def _forget(self, key: str) -> None:
+        """把指定作品从会话所有队列中移除（不负责选择新的当前作品）。"""
+        if not key:
+            return
+        self._works.pop(key, None)
+        if key in self.remaining:
+            self.remaining = [item for item in self.remaining if item != key]
+        if key in self._history:
+            self._history = [item for item in self._history if item != key]
+        if key in self._forward:
+            self._forward = [item for item in self._forward if item != key]
+
+    def _take_next_available(self) -> bool:
+        """从待播放队列取出下一张仍存在的作品，自动跳过已删除项。"""
+        while self.remaining:
+            key = self.remaining.pop(0)
+            work = self._works.get(key)
+            if work is not None and self._available(work):
+                self.current_key = key
+                return True
+            self._forget(key)
+        return False
+
+    def _skip_missing_current(self) -> bool:
+        """当前作品已删除时清空 current_key，返回是否发生了跳过。"""
+        if not self.current_key:
+            return False
+        work = self._works.get(self.current_key)
+        if work is not None and self._available(work):
+            return False
+        self._forget(self.current_key)
+        self.current_key = ""
+        return True
+
     def current_work(self) -> Work | None:
-        return self._works.get(self.current_key)
+        if not self._works:
+            return None
+        if self.current_key and not self._skip_missing_current():
+            work = self._works.get(self.current_key)
+            if work is not None:
+                return work
+        # 当前作品缺失或为空：自动跳到下一张有效作品
+        if not self.current_key:
+            if not self._take_next_available():
+                self._begin_round("")
+            self.save()
+        work = self._works.get(self.current_key)
+        if work is not None and self._available(work):
+            return work
+        return None
+
+    def remove_keys(self, keys: set[str] | list[str]) -> bool:
+        """移除已删除的作品；若删除的是当前作品则自动跳到下一张有效牌。"""
+        keys = {str(key) for key in keys if str(key)}
+        if not keys:
+            return self.has_works()
+        changed = any(
+            key in self._works
+            or key in self.remaining
+            or key in self._history
+            or key in self._forward
+            or key == self.current_key
+            for key in keys
+        )
+        if not changed:
+            return self.has_works()
+        for key in keys:
+            self._forget(key)
+        if self.current_key in keys or self.current_key not in self._works:
+            self.current_key = ""
+        if not self._works:
+            self.current_key = ""
+            self.remaining = []
+            self._history = []
+            self._forward = []
+            self.save()
+            return False
+        if self.current_key:
+            current = self._works.get(self.current_key)
+            if current is None or not self._available(current):
+                self._forget(self.current_key)
+                self.current_key = ""
+        if not self.current_key:
+            if not self._take_next_available():
+                self._begin_round("")
+        self.save()
+        return self.has_works()
+
+    def prune_missing(self) -> bool:
+        missing = [
+            key for key, work in list(self._works.items())
+            if not self._available(work)
+        ]
+        if missing:
+            return self.remove_keys(missing)
+        return self.has_works()
 
     def remaining_count(self) -> int:
         return len(self.remaining)
@@ -922,53 +1026,87 @@ class InfiniteRandomSession:
             self._history = []
             self._forward = []
             return
-        if self.current_key not in self._works:
+        if self.current_key and self.current_key not in self._works:
             self.current_key = ""
+        if self.current_key:
+            self._skip_missing_current()
         if not self.current_key:
-            if self.remaining:
-                self.current_key = self.remaining.pop(0)
-            else:
+            if not self._take_next_available():
                 self._begin_round("")
         self.save()
 
     def _begin_round(self, previous: str) -> None:
-        order = self._shuffle(list(self._works))
-        if len(order) > 1 and order and order[0] == previous:
-            swap_index = self._rng.randrange(1, len(order))
-            order[0], order[swap_index] = order[swap_index], order[0]
-        if not order:
+        keys = list(self._works)
+        if not keys:
             self.current_key = ""
             self.remaining = []
             return
-        self.current_key = order[0]
-        self.remaining = order[1:]
-        self.round = max(1, self.round + 1)
+        order = self._shuffle(keys)
+        if len(order) > 1 and order and order[0] == previous:
+            swap_index = self._rng.randrange(1, len(order))
+            order[0], order[swap_index] = order[swap_index], order[0]
+        self.current_key = ""
+        self.remaining = order
+        if self._take_next_available():
+            self.round = max(1, self.round + 1)
+        else:
+            self.current_key = ""
+            self.remaining = []
 
     def next_work(self) -> Work | None:
         if not self._works:
             return None
-        # 回看历史后前进：优先沿原路返回，不消耗本轮未播放队列。
-        if self._forward:
-            self._push_history(self.current_key)
-            self.current_key = self._forward.pop()
+        # 当前作品已被删除时，先自动跳到下一张有效作品，不再额外前进
+        if self._skip_missing_current() or not self.current_key:
+            if not self.current_key:
+                if not self._take_next_available():
+                    self._begin_round("")
             self.save()
             return self.current_work()
+        # 回看历史后前进：优先沿原路返回，不消耗本轮未播放队列。
+        while self._forward:
+            key = self._forward.pop()
+            work = self._works.get(key)
+            if work is not None and self._available(work):
+                self._push_history(self.current_key)
+                self.current_key = key
+                self.save()
+                return work
+            self._forget(key)
         self._push_history(self.current_key)
-        if not self.remaining:
-            self._begin_round(self.current_key)
-        else:
-            self.current_key = self.remaining.pop(0)
+        if self._take_next_available():
+            self.save()
+            return self.current_work()
+        self._begin_round(self.current_key)
         self.save()
         return self.current_work()
 
     def previous_work(self) -> Work | None:
-        if not self._history:
+        if not self._works:
+            return None
+        # 当前作品已被删除时，先自动跳到下一张有效作品
+        if self._skip_missing_current() or not self.current_key:
+            if not self.current_key:
+                if not self._take_next_available():
+                    self._begin_round("")
+            self.save()
+            return self.current_work()
+        target_key = ""
+        while self._history:
+            key = self._history.pop()
+            work = self._works.get(key)
+            if work is not None and self._available(work):
+                target_key = key
+                break
+            self._forget(key)
+        if not target_key:
+            self.save()
             return None
         if self.current_key:
             self._forward.append(self.current_key)
             if len(self._forward) > 500:
                 del self._forward[:-500]
-        self.current_key = self._history.pop()
+        self.current_key = target_key
         self.save()
         return self.current_work()
 

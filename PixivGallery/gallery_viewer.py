@@ -580,6 +580,7 @@ class ImageViewer(QWidget):
             Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint,
         )
         self.infinite_session = session
+        self._infinite_key = session.current_key if session is not None else ""
         self.works = list(works) if works else []
         if session is not None:
             current = session.current_work()
@@ -722,11 +723,11 @@ class ImageViewer(QWidget):
         button.setFont(QFont(FONT, 9))
         return button
 
-    def current_work(self) -> Work:
+    def current_work(self) -> Work | None:
         if self.infinite_session is not None:
-            work = self.infinite_session.current_work()
-            if work is not None:
-                return work
+            return self.infinite_session.current_work()
+        if not self.works:
+            return None
         return self.works[self.work_index]
 
     def current_media(self) -> Media:
@@ -756,6 +757,11 @@ class ImageViewer(QWidget):
 
     def load_media(self) -> None:
         work = self.current_work()
+        if work is None or not work.media:
+            self.close()
+            return
+        if self.infinite_session is not None:
+            self._infinite_key = self.infinite_session.current_key
         media = self.current_media()
         self.setWindowTitle("%s - Pixiv 图库" % work.title)
         self.title_label.setText(work.title)
@@ -810,7 +816,8 @@ class ImageViewer(QWidget):
     # ---------------------------------------------------------------- 翻页
 
     def step_image(self, delta: int) -> None:
-        self._advance(delta)
+        if self._advance(delta):
+            self._restart_autoplay_countdown()
 
     def _advance(self, delta: int, allow_cross: bool | None = None) -> bool:
         """切换到相邻图片；连播开启时跨作品衔接。返回是否成功切换。"""
@@ -818,6 +825,19 @@ class ImageViewer(QWidget):
             config = getattr(self.controller, "config", None)
             allow_cross = bool(getattr(config, "view_continuous", True))
         work = self.current_work()
+        if work is None or not work.media:
+            self.close()
+            return False
+        if (
+            self.infinite_session is not None
+            and self._infinite_key
+            and self.infinite_session.current_key != self._infinite_key
+        ):
+            # 当前作品已被删除并被会话自动跳过，直接显示新的当前作品
+            self.media_index = 0
+            self.load_media()
+            self.work_changed.emit(work)
+            return True
         target = self.media_index + delta
         if 0 <= target < len(work.media):
             self.media_index = target
@@ -859,10 +879,13 @@ class ImageViewer(QWidget):
                 else self.infinite_session.previous_work()
             )
             if target_work is None:
+                if not self.infinite_session.has_works():
+                    self.close()
                 return
             self.media_index = 0
             self.load_media()
             self.work_changed.emit(target_work)
+            self._restart_autoplay_countdown()
             return
         target = self.work_index + delta
         if target < 0 or target >= len(self.works):
@@ -871,12 +894,30 @@ class ImageViewer(QWidget):
         self.media_index = 0
         self.load_media()
         self.work_changed.emit(self.current_work())
+        self._restart_autoplay_countdown()
+
+    def refresh_infinite_work(self) -> None:
+        """无限随机中删除当前作品后，切换到下一张有效作品并重新计时。"""
+        if self.infinite_session is None:
+            return
+        work = self.infinite_session.current_work()
+        if work is None or not work.media:
+            self.close()
+            return
+        self.media_index = 0
+        self.load_media()
+        self.work_changed.emit(work)
+        self._restart_autoplay_countdown()
 
     def flash_indicator(self) -> None:
         config = getattr(self.controller, "config", None)
         if self.immersive or not bool(getattr(config, "view_nx_visible", True)):
             return
-        text = "%d / %d" % (self.media_index + 1, len(self.current_work().media))
+        work = self.current_work()
+        if work is None or not work.media:
+            self.page_indicator.hide()
+            return
+        text = "%d / %d" % (self.media_index + 1, len(work.media))
         self.page_indicator.set_text(text)
         self._fade_animation.stop()
         base_opacity = max(0.0, min(1.0, getattr(config, "view_nx_opacity", 100) / 100.0))
@@ -978,7 +1019,9 @@ class ImageViewer(QWidget):
             self.showNormal()
         self._sync_max_button()
         self.top_bar.show()
-        self.play_btn.setVisible(self.current_media().kind == "video")
+        work = self.current_work()
+        media = work.media[self.media_index] if work and work.media else None
+        self.play_btn.setVisible(bool(media and media.kind == "video"))
         self.canvas.setFocus()
         self.layout_overlays()
         self.flash_indicator()
@@ -1029,6 +1072,14 @@ class ImageViewer(QWidget):
         else:
             self.show_toast("自动播放：每 %.1f 秒切换" % interval)
 
+    def _restart_autoplay_countdown(self) -> None:
+        """手动翻页后重新开始自动播放倒计时。"""
+        if not self.autoplay_running:
+            return
+        config = getattr(self.controller, "config", None)
+        interval = max(1.0, float(getattr(config, "view_autoplay_interval", 3.0)))
+        self.autoplay_timer.start(int(interval * 1000))
+
     def stop_autoplay(self, notify: bool = False) -> None:
         self.autoplay_timer.stop()
         self.autoplay_running = False
@@ -1040,7 +1091,10 @@ class ImageViewer(QWidget):
     def _autoplay_tick(self) -> None:
         if self.infinite_session is not None:
             if not self._advance(1):
-                self.stop_autoplay()
+                if not self.infinite_session.has_works():
+                    self.close()
+                else:
+                    self.stop_autoplay()
             return
         config = getattr(self.controller, "config", None)
         order = str(getattr(config, "view_play_order", "sequential"))
@@ -1256,6 +1310,9 @@ class ImageViewer(QWidget):
         if not self.works:
             return
         work = self.current_work()
+        if work is None:
+            self.close()
+            return
         self.controller.show_work_context_menu([work], work, global_pos)
         if self.infinite_session is not None:
             return

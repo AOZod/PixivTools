@@ -152,7 +152,7 @@ DAILY_PICK_LIMIT = 5
 DAILY_CATEGORIES = (("normal", "非R18"), ("r18", "R18"))
 DAILY_CATEGORY_LABELS = dict(DAILY_CATEGORIES)
 INFO_CARD_MAX_WORKS = 20
-APP_VERSION = "1.11.0"
+APP_VERSION = "1.11.1"
 
 _CRASH_LOG_HANDLE = None
 _QT_MESSAGE_HANDLER = None
@@ -3616,11 +3616,12 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "无限随机播放", "图库还没有可用的作品。")
             return
         session = InfiniteRandomSession(works, INFINITE_RANDOM_FILE)
-        if not session.has_works():
+        current = session.current_work()
+        if current is None or not session.has_works():
             QMessageBox.information(self, "无限随机播放", "图库还没有可用的作品。")
             return
         self._infinite_session = session
-        self.open_viewer_for([session.current_work()], 0, session=session)
+        self.open_viewer_for([current], 0, session=session)
         if self.viewer is not None:
             self.viewer.start_autoplay()
 
@@ -4017,6 +4018,10 @@ class MainWindow(QMainWindow):
         keys = {str(work.folder) for work in works}
         self.works[:] = [work for work in self.works if str(work.folder) not in keys]
         self.filtered[:] = [work for work in self.filtered if str(work.folder) not in keys]
+        if self.library_works is not self.works:
+            self.library_works[:] = [
+                work for work in self.library_works if str(work.folder) not in keys
+            ]
         removed_identities = {work_identity(work) for work in works}
         if removed_identities & self.xp_keys:
             self.xp_keys -= removed_identities
@@ -4030,7 +4035,16 @@ class MainWindow(QMainWindow):
         elif self.mode == "xp":
             self.xp_works = list(self.works)
         if self.viewer is not None:
-            self.viewer.close()
+            if self._infinite_session is not None:
+                before_key = self._infinite_session.current_key
+                has_works = self._infinite_session.remove_keys(keys)
+                if not has_works:
+                    self.viewer.close()
+                elif self._infinite_session.current_key != before_key:
+                    # 删除的是当前作品：自动跳到下一张有效作品
+                    self.viewer.refresh_infinite_work()
+            else:
+                self.viewer.close()
         self.reload_grid()
         self.filter_tag_items()
         self.update_status()
