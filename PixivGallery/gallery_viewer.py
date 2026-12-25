@@ -1065,9 +1065,10 @@ class ImageViewer(QWidget):
         self.autoplay_btn.setText("暂停播放")
         self.autoplay_btn.setToolTip("暂停自动播放")
         if self.infinite_session is not None:
+            label = getattr(self.infinite_session, "label", "无限随机播放")
             self.show_toast(
-                "无限随机播放：第 %d 轮 · 剩余 %d 个 · 每 %.1f 秒切换"
-                % (self.infinite_session.round, self.infinite_session.remaining_count(), interval)
+                "%s：第 %d 轮 · 剩余 %d 个 · 每 %.1f 秒切换"
+                % (label, self.infinite_session.round, self.infinite_session.remaining_count(), interval)
             )
         else:
             self.show_toast("自动播放：每 %.1f 秒切换" % interval)

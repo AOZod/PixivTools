@@ -152,7 +152,7 @@ DAILY_PICK_LIMIT = 5
 DAILY_CATEGORIES = (("normal", "非R18"), ("r18", "R18"))
 DAILY_CATEGORY_LABELS = dict(DAILY_CATEGORIES)
 INFO_CARD_MAX_WORKS = 20
-APP_VERSION = "1.11.1"
+APP_VERSION = "1.12.0"
 
 _CRASH_LOG_HANDLE = None
 _QT_MESSAGE_HANDLER = None
@@ -2217,6 +2217,10 @@ class MainWindow(QMainWindow):
         self.settings_btn = QPushButton("设置")
         self.infinite_btn = QPushButton("无限随机")
         self.infinite_btn.setToolTip("按随机顺序连续播放全部图库作品，一轮全部播完后再开始下一轮")
+        self.range_random_btn = QPushButton("范围随机")
+        self.range_random_btn.setToolTip(
+            "从当前筛选结果中按随机顺序连续播放，一轮全部播完后再重新洗牌"
+        )
         self.daily_btn = QPushButton("每日随机")
         self.daily_btn.setToolTip("查看今天的随机作品")
         self.history_btn = QPushButton("翻牌记录")
@@ -2226,12 +2230,14 @@ class MainWindow(QMainWindow):
         self.refresh_btn.clicked.connect(self.refresh_current)
         self.settings_btn.clicked.connect(self.open_settings)
         self.infinite_btn.clicked.connect(self.open_infinite_random)
+        self.range_random_btn.clicked.connect(self.open_range_random)
         self.daily_btn.clicked.connect(self.open_daily_random)
         self.history_btn.clicked.connect(self.open_flip_history)
         self.export_authors_btn.clicked.connect(self.export_authors)
         top_layout.addWidget(self.history_btn)
         top_layout.addWidget(self.export_authors_btn)
         top_layout.addWidget(self.infinite_btn)
+        top_layout.addWidget(self.range_random_btn)
         top_layout.addWidget(self.daily_btn)
         top_layout.addWidget(self.refresh_btn)
         top_layout.addWidget(self.settings_btn)
@@ -2704,6 +2710,7 @@ class MainWindow(QMainWindow):
         self.favorites_btn.setEnabled(not busy)
         self.xp_btn.setEnabled(not busy)
         self.infinite_btn.setEnabled(not busy)
+        self.range_random_btn.setEnabled(not busy)
 
     def set_source(self, works: list[Work]) -> None:
         self.works = works
@@ -3601,16 +3608,23 @@ class MainWindow(QMainWindow):
             self._infinite_session = None
         self.viewer = None
 
-    # ---------------------------------------------------------------- 无限随机播放
+    # ---------------------------------------------------------------- 随机播放
 
     def _infinite_source_works(self) -> list[Work]:
         return list(self.library_works or [])
 
+    def _range_random_source_works(self) -> list[Work]:
+        return list(self.filtered or [])
+
     def open_infinite_random(self) -> None:
         if self.viewer is not None:
-            self.viewer.raise_()
-            self.viewer.activateWindow()
-            return
+            if self._infinite_session is not None and self._infinite_session.persist:
+                self.viewer.raise_()
+                self.viewer.activateWindow()
+                return
+            self.viewer.close()
+            if self.viewer is not None:
+                return
         works = self._infinite_source_works()
         if not works:
             QMessageBox.information(self, "无限随机播放", "图库还没有可用的作品。")
@@ -3619,6 +3633,30 @@ class MainWindow(QMainWindow):
         current = session.current_work()
         if current is None or not session.has_works():
             QMessageBox.information(self, "无限随机播放", "图库还没有可用的作品。")
+            return
+        self._infinite_session = session
+        self.open_viewer_for([current], 0, session=session)
+        if self.viewer is not None:
+            self.viewer.start_autoplay()
+
+    def open_range_random(self) -> None:
+        if self.viewer is not None:
+            if self._infinite_session is not None and not self._infinite_session.persist:
+                self.viewer.raise_()
+                self.viewer.activateWindow()
+                return
+            self.viewer.close()
+            if self.viewer is not None:
+                return
+        works = self._range_random_source_works()
+        if not works:
+            QMessageBox.information(self, "范围随机播放", "当前筛选结果没有可播放的作品。")
+            return
+        # 从当前筛选结果重新洗牌，不读写无限随机的持久化进度
+        session = InfiniteRandomSession(works, persist=False, label="范围随机播放")
+        current = session.current_work()
+        if current is None or not session.has_works():
+            QMessageBox.information(self, "范围随机播放", "当前筛选结果没有可播放的作品。")
             return
         self._infinite_session = session
         self.open_viewer_for([current], 0, session=session)
@@ -3658,6 +3696,7 @@ class MainWindow(QMainWindow):
         info_action = menu.addAction("查看作品信息")
         all_xp = bool(works) and all(self.is_work_xp(work) for work in works)
         xp_action = menu.addAction("取消符合XP" if all_xp else "符合XP")
+        range_play_action = menu.addAction("从当前筛选结果随机播放")
         copy_info_row = QWidgetAction(menu)
         copy_row = QWidget()
         copy_row.setMinimumWidth(300)
@@ -3701,6 +3740,8 @@ class MainWindow(QMainWindow):
         action = menu.exec(global_pos)
         if action == info_action:
             WorkInfoDialog(clicked_work, self).exec()
+        elif action == range_play_action:
+            self.open_range_random()
         elif action == xp_action:
             _ok, message = self.set_works_xp(works, not all_xp)
             self.status_label.setText(message)

@@ -833,20 +833,24 @@ def save_xp_keys(keys: set[str], path: Path | None = None) -> None:
 
 
 class InfiniteRandomSession:
-    """无限随机播放队列：每轮把所有作品无重复地随机播放一遍后再进入下一轮。"""
+    """随机播放队列：每轮把所有作品无重复地随机播放一遍后再进入下一轮。"""
 
     def __init__(
         self,
         works: list[Work],
         state_file: Path | None = None,
         rng=None,
+        persist: bool = True,
+        label: str = "无限随机播放",
     ):
         self.state_file = Path(state_file) if state_file else INFINITE_RANDOM_FILE
+        self.persist = bool(persist)
+        self.label = str(label or "无限随机播放")
         self._works: dict[str, Work] = {}
         for work in works:
             if not work.media:
                 continue
-            # 无限随机按文件夹路径区分作品：同一作品 ID 可能存在多个日期文件夹。
+            # 随机播放按文件夹路径区分作品：同一作品 ID 可能存在多个日期文件夹。
             key = work.key
             if key in self._works:
                 continue
@@ -857,7 +861,8 @@ class InfiniteRandomSession:
         self.round = 0
         self._history: list[str] = []
         self._forward: list[str] = []
-        self._load()
+        if self.persist:
+            self._load()
         self._reconcile()
 
     def has_works(self) -> bool:
@@ -979,6 +984,8 @@ class InfiniteRandomSession:
         return values
 
     def _load(self) -> None:
+        if not self.persist:
+            return
         try:
             data = json.loads(self.state_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -1111,6 +1118,8 @@ class InfiniteRandomSession:
         return self.current_work()
 
     def save(self) -> None:
+        if not self.persist:
+            return
         try:
             self.state_file.parent.mkdir(parents=True, exist_ok=True)
             payload = {
